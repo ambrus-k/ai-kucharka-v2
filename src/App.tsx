@@ -166,6 +166,11 @@ export function formatNutritionLine(n?: Nutrition | null): string | null {
   return `Na 100 g: ${fmt(n.calories)} kcal • Bílkoviny ${fmt(n.proteins)} g • Sacharidy ${fmt(n.carbohydrates)} g (cukry ${fmt(n.sugars)} g) • Tuky ${fmt(n.fats)} g (nasycené ${fmt(n.saturatedFats)} g) • Vláknina ${fmt(n.fiber)} g • Sůl ${fmt(n.salt)} g`;
 }
 
+export function toSafeString(val: unknown): string {
+  if (val === null || val === undefined) return "";
+  return String(val);
+}
+
 export function formatRecipeDate(isoString?: string): string | null {
   if (!isoString) return null;
   const d = new Date(isoString);
@@ -654,7 +659,12 @@ export default function App() {
 
     if (isAndroid) {
       const intentUrl = `intent:#Intent;action=android.intent.action.SEND;type=text/plain;package=com.google.android.keep;S.android.intent.extra.SUBJECT=${encodeURIComponent(title)};S.android.intent.extra.TEXT=${encodeURIComponent(listText)};S.browser_fallback_url=https%3A%2F%2Fkeep.google.com;end`;
-      window.location.href = intentUrl;
+      const link = document.createElement("a");
+      link.href = intentUrl;
+      link.rel = "noopener noreferrer";
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
       return;
     }
 
@@ -1103,17 +1113,17 @@ export default function App() {
         if (updatedSelected) {
           setSelectedRecipe(updatedSelected);
           if (isEditing) {
-            setEditTitle(updatedSelected.title || "");
-            setEditSummary(updatedSelected.summary || "");
-            setEditIngredientsText(updatedSelected.ingredients ? updatedSelected.ingredients.join("\n") : "");
-            setEditInstructionsText(updatedSelected.instructions ? updatedSelected.instructions.join("\n") : "");
-            setEditApplianceTips(updatedSelected.applianceTips || "");
-            setEditExpertJustification(updatedSelected.expertJustification || "");
-            setEditApplianceType(updatedSelected.applianceType || "");
-            setEditCookingTime(updatedSelected.cookingTime || "");
-            setEditEstimatedCookingTime(updatedSelected.estimatedCookingTime || "");
-            setEditDifficulty(updatedSelected.difficulty || "Střední");
-            setEditCategory(updatedSelected.category || getRecipeCategory(updatedSelected));
+            setEditTitle(toSafeString(updatedSelected.title));
+            setEditSummary(toSafeString(updatedSelected.summary));
+            setEditIngredientsText(Array.isArray(updatedSelected.ingredients) ? updatedSelected.ingredients.join("\n") : "");
+            setEditInstructionsText(Array.isArray(updatedSelected.instructions) ? updatedSelected.instructions.join("\n") : "");
+            setEditApplianceTips(toSafeString(updatedSelected.applianceTips));
+            setEditExpertJustification(toSafeString(updatedSelected.expertJustification));
+            setEditApplianceType(toSafeString(updatedSelected.applianceType));
+            setEditCookingTime(toSafeString(updatedSelected.cookingTime));
+            setEditEstimatedCookingTime(toSafeString(updatedSelected.estimatedCookingTime));
+            setEditDifficulty(toSafeString(updatedSelected.difficulty || "Střední"));
+            setEditCategory(toSafeString(updatedSelected.category || getRecipeCategory(updatedSelected)));
             setEditNutrition(updatedSelected.nutritionPer100g ?? null);
           }
         }
@@ -1215,7 +1225,7 @@ export default function App() {
             expertJustification: editExpertJustification,
             applianceType: editApplianceType,
             cookingTime: editCookingTime,
-            estimatedCookingTime: editEstimatedCookingTime.trim() || editCookingTime || "20 min",
+            estimatedCookingTime: toSafeString(editEstimatedCookingTime).trim() || toSafeString(editCookingTime).trim() || "20 min",
             difficulty: editDifficulty,
             category: editCategory,
           }
@@ -1691,17 +1701,17 @@ export default function App() {
 
   const startEditingRecipe = () => {
     if (!selectedRecipe) return;
-    setEditTitle(selectedRecipe.title || "");
-    setEditSummary(selectedRecipe.summary || "");
-    setEditIngredientsText(selectedRecipe.ingredients ? selectedRecipe.ingredients.join("\n") : "");
-    setEditInstructionsText(selectedRecipe.instructions ? selectedRecipe.instructions.join("\n") : "");
-    setEditApplianceTips(selectedRecipe.applianceTips || "");
-    setEditExpertJustification(selectedRecipe.expertJustification || "");
-    setEditApplianceType(selectedRecipe.applianceType || "");
-    setEditCookingTime(selectedRecipe.cookingTime || "");
-    setEditEstimatedCookingTime(selectedRecipe.estimatedCookingTime || "");
-    setEditDifficulty(selectedRecipe.difficulty || "Střední");
-    setEditCategory(selectedRecipe.category || getRecipeCategory(selectedRecipe));
+    setEditTitle(toSafeString(selectedRecipe.title));
+    setEditSummary(toSafeString(selectedRecipe.summary));
+    setEditIngredientsText(Array.isArray(selectedRecipe.ingredients) ? selectedRecipe.ingredients.join("\n") : "");
+    setEditInstructionsText(Array.isArray(selectedRecipe.instructions) ? selectedRecipe.instructions.join("\n") : "");
+    setEditApplianceTips(toSafeString(selectedRecipe.applianceTips));
+    setEditExpertJustification(toSafeString(selectedRecipe.expertJustification));
+    setEditApplianceType(toSafeString(selectedRecipe.applianceType));
+    setEditCookingTime(toSafeString(selectedRecipe.cookingTime));
+    setEditEstimatedCookingTime(toSafeString(selectedRecipe.estimatedCookingTime));
+    setEditDifficulty(toSafeString(selectedRecipe.difficulty || "Střední"));
+    setEditCategory(toSafeString(selectedRecipe.category || getRecipeCategory(selectedRecipe)));
     setEditNutrition(selectedRecipe.nutritionPer100g ?? null);
     setNutritionError(null);
     setEditPrompt("");
@@ -1760,39 +1770,51 @@ export default function App() {
     
     setIsSavingRecipe(true);
 
-    const updatedRecipe: Recipe = {
-      ...selectedRecipe,
-      title: editTitle,
-      summary: editSummary,
-      ingredients: editIngredientsText.split("\n").map(i => i.trim()).filter(Boolean),
-      instructions: editInstructionsText.split("\n").map(i => i.trim()).filter(Boolean),
-      applianceTips: editApplianceTips,
-      expertJustification: editExpertJustification,
-      applianceType: editApplianceType,
-      cookingTime: editCookingTime,
-      estimatedCookingTime: editEstimatedCookingTime.trim() || editCookingTime || "20 min",
-      difficulty: editDifficulty as "Snadné" | "Střední" | "Složité",
-      category: editCategory,
-      updatedAt: new Date().toISOString()
-    };
-
-    const hadNutrition = Boolean(selectedRecipe.nutritionPer100g);
-    if (editNutrition) {
-      updatedRecipe.nutritionPer100g = editNutrition;
-    } else {
-      delete updatedRecipe.nutritionPer100g;
-    }
-
-    const payloadForServer: any =
-      !editNutrition && hadNutrition
-        ? { ...updatedRecipe, nutritionPer100g: null }
-        : updatedRecipe;
-
-    const updatedRecipesList = recipes.map(r => r.id === selectedRecipe.id ? updatedRecipe : r);
     try {
+      const updatedRecipe: Recipe = {
+        ...selectedRecipe,
+        title: toSafeString(editTitle).trim(),
+        summary: toSafeString(editSummary),
+        ingredients: toSafeString(editIngredientsText).split("\n").map(i => i.trim()).filter(Boolean),
+        instructions: toSafeString(editInstructionsText).split("\n").map(i => i.trim()).filter(Boolean),
+        applianceTips: toSafeString(editApplianceTips),
+        expertJustification: toSafeString(editExpertJustification),
+        applianceType: toSafeString(editApplianceType),
+        cookingTime: toSafeString(editCookingTime),
+        estimatedCookingTime: toSafeString(editEstimatedCookingTime).trim() || toSafeString(editCookingTime).trim() || "20 min",
+        difficulty: toSafeString(editDifficulty || "Střední") as "Snadné" | "Střední" | "Složité",
+        category: toSafeString(editCategory || "Ostatní"),
+        updatedAt: new Date().toISOString()
+      };
+
+      const hadNutrition = Boolean(selectedRecipe.nutritionPer100g);
+      if (editNutrition) {
+        updatedRecipe.nutritionPer100g = editNutrition;
+      } else {
+        delete updatedRecipe.nutritionPer100g;
+      }
+
+      const payloadForServer: any =
+        !editNutrition && hadNutrition
+          ? { ...updatedRecipe, nutritionPer100g: null }
+          : updatedRecipe;
+
+      const updatedRecipesList = recipes.map(r => r.id === selectedRecipe.id ? updatedRecipe : r);
       await saveRecipesToStorage(updatedRecipesList, payloadForServer);
       setSelectedRecipe(updatedRecipe);
       setIsEditing(false);
+    } catch (err: any) {
+      console.error("Chyba při ukládání receptu:", err);
+      const toastId = Date.now().toString();
+      setToast({
+        id: toastId,
+        title: "Chyba při ukládání receptu",
+        message: err?.message || "Recept se nepodařilo uložit. Zkuste to prosím znovu.",
+        type: "warn",
+      });
+      setTimeout(() => {
+        setToast(prev => (prev && prev.id === toastId ? null : prev));
+      }, 7000);
     } finally {
       setIsSavingRecipe(false);
     }
@@ -1896,17 +1918,17 @@ export default function App() {
         }
       }
 
-      setEditTitle(editedRecipe.title || "");
-      setEditSummary(editedRecipe.summary || "");
-      setEditIngredientsText(editedRecipe.ingredients ? editedRecipe.ingredients.join("\n") : "");
-      setEditInstructionsText(editedRecipe.instructions ? editedRecipe.instructions.join("\n") : "");
-      setEditApplianceTips(editedRecipe.applianceTips || "");
-      setEditExpertJustification(editedRecipe.expertJustification || "");
-      setEditApplianceType(editedRecipe.applianceType || "");
-      setEditCookingTime(editedRecipe.cookingTime || "");
-      setEditEstimatedCookingTime(editedRecipe.estimatedCookingTime || "");
-      setEditDifficulty(editedRecipe.difficulty || "Střední");
-      setEditCategory(editedRecipe.category || getRecipeCategory(editedRecipe));
+      setEditTitle(toSafeString(editedRecipe.title));
+      setEditSummary(toSafeString(editedRecipe.summary));
+      setEditIngredientsText(Array.isArray(editedRecipe.ingredients) ? editedRecipe.ingredients.join("\n") : "");
+      setEditInstructionsText(Array.isArray(editedRecipe.instructions) ? editedRecipe.instructions.join("\n") : "");
+      setEditApplianceTips(toSafeString(editedRecipe.applianceTips));
+      setEditExpertJustification(toSafeString(editedRecipe.expertJustification));
+      setEditApplianceType(toSafeString(editedRecipe.applianceType));
+      setEditCookingTime(toSafeString(editedRecipe.cookingTime));
+      setEditEstimatedCookingTime(toSafeString(editedRecipe.estimatedCookingTime));
+      setEditDifficulty(toSafeString(editedRecipe.difficulty || "Střední"));
+      setEditCategory(toSafeString(editedRecipe.category || getRecipeCategory(editedRecipe)));
       setEditPrompt(""); // Clear prompt after success
       setEditProgressPercent(100);
 
@@ -2043,41 +2065,46 @@ export default function App() {
 
     setIsSavingRecipe(true);
 
-    const nowIso = new Date().toISOString();
-    const newRecipe: Recipe = {
-      id: "recipe-" + Date.now(),
-      title: addTitle.trim(),
-      category: addCategory || "Maso",
-      cookingTime: addCookingTime.trim(),
-      estimatedCookingTime: addEstimatedTime.trim() || addCookingTime.trim(),
-      difficulty: addDifficulty || "Střední",
-      applianceType: addAppliance || "Sporák",
-      summary: addSummary.trim() || `${addTitle.trim()} – poctivý domácí recept (doba přípravy: ${addCookingTime.trim()}).`,
-      ingredients: finalIngredients,
-      instructions: finalInstructions,
-      applianceTips: addApplianceTips.trim() || `Při přípravě v zařízení '${addAppliance}' dbejte na dodržení správných časů a teplot.`,
-      expertJustification: addExpertJustification.trim() || "Vědecká kontrola: Použití čerstvých ingrediencí a fázování přípravy zajišťuje optimální chuť i strukturu.",
-      createdAt: nowIso,
-      updatedAt: nowIso
-    };
+    try {
+      const nowIso = new Date().toISOString();
+      const newRecipe: Recipe = {
+        id: "recipe-" + Date.now(),
+        title: toSafeString(addTitle).trim(),
+        category: addCategory || "Maso",
+        cookingTime: toSafeString(addCookingTime).trim(),
+        estimatedCookingTime: toSafeString(addEstimatedTime).trim() || toSafeString(addCookingTime).trim(),
+        difficulty: addDifficulty || "Střední",
+        applianceType: addAppliance || "Sporák",
+        summary: toSafeString(addSummary).trim() || `${toSafeString(addTitle).trim()} – poctivý domácí recept (doba přípravy: ${toSafeString(addCookingTime).trim()}).`,
+        ingredients: finalIngredients,
+        instructions: finalInstructions,
+        applianceTips: toSafeString(addApplianceTips).trim() || `Při přípravě v zařízení '${addAppliance}' dbejte na dodržení správných časů a teplot.`,
+        expertJustification: toSafeString(addExpertJustification).trim() || "Vědecká kontrola: Použití čerstvých ingrediencí a fázování přípravy zajišťuje optimální chuť i strukturu.",
+        createdAt: nowIso,
+        updatedAt: nowIso
+      };
 
-    const updatedRecipes = [newRecipe, ...recipes];
-    const savedOnline = await saveRecipesToStorage(updatedRecipes, newRecipe);
-    setSelectedRecipe(newRecipe);
-    setShowAddRecipeModal(false);
-    setIsSavingRecipe(false);
-    
-    if (savedOnline) {
-      const toastId = Date.now().toString();
-      setToast({
-        id: toastId,
-        title: "Recept byl vytvořen!",
-        message: `Nový recept "${newRecipe.title}" byl úspěšně uložen do databáze kuchařky.`,
-        type: "success"
-      });
-      setTimeout(() => {
-        setToast(prev => (prev && prev.id === toastId ? null : prev));
-      }, 5000);
+      const updatedRecipes = [newRecipe, ...recipes];
+      const savedOnline = await saveRecipesToStorage(updatedRecipes, newRecipe);
+      setSelectedRecipe(newRecipe);
+      setShowAddRecipeModal(false);
+      
+      if (savedOnline) {
+        const toastId = Date.now().toString();
+        setToast({
+          id: toastId,
+          title: "Recept byl vytvořen!",
+          message: `Nový recept "${newRecipe.title}" byl úspěšně uložen do databáze kuchařky.`,
+          type: "success"
+        });
+        setTimeout(() => {
+          setToast(prev => (prev && prev.id === toastId ? null : prev));
+        }, 5000);
+      }
+    } catch (err: any) {
+      setAddFormError(err?.message || "Nepodařilo se uložit recept.");
+    } finally {
+      setIsSavingRecipe(false);
     }
   };
 

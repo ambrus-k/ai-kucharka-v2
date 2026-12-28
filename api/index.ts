@@ -327,21 +327,26 @@ function normalizeRecipePayload(recipeData: any, existingId?: string) {
     normalized.applianceType = normalized.appliance;
   }
   delete normalized.appliance;
-  if (!normalized.applianceType) normalized.applianceType = "Sporák";
-  if (!normalized.cookingTime) normalized.cookingTime = "30 min";
-  if (!normalized.estimatedCookingTime) normalized.estimatedCookingTime = normalized.cookingTime;
-  if (!normalized.category) normalized.category = "Ostatní";
+  const toStr = (v: any) => (v === null || v === undefined ? "" : String(v));
+  normalized.title = toStr(normalized.title);
+  normalized.summary = toStr(normalized.summary);
+  normalized.applianceType = toStr(normalized.applianceType || "Sporák");
+  normalized.cookingTime = toStr(normalized.cookingTime || "30 min");
+  normalized.estimatedCookingTime = toStr(normalized.estimatedCookingTime || normalized.cookingTime);
+  normalized.category = toStr(normalized.category || "Ostatní");
   if (!["Snadné", "Střední", "Složité"].includes(normalized.difficulty)) {
     normalized.difficulty = "Střední";
   }
   if (!Array.isArray(normalized.ingredients)) normalized.ingredients = [];
   if (!Array.isArray(normalized.instructions)) normalized.instructions = [];
-  if (!normalized.applianceTips) {
-    normalized.applianceTips = `Při přípravě v zařízení '${normalized.applianceType}' dodržujte doporučené teploty a časy.`;
-  }
-  if (!normalized.expertJustification) {
-    normalized.expertJustification = "Recept byl optimalizován podle pěti pilířů kulinářské vědy a technologie AI Kuchařky.";
-  }
+  normalized.applianceTips = toStr(
+    normalized.applianceTips ||
+      `Při přípravě v zařízení '${normalized.applianceType}' dodržujte doporučené teploty a časy.`
+  );
+  normalized.expertJustification = toStr(
+    normalized.expertJustification ||
+      "Recept byl optimalizován podle pěti pilířů kulinářské vědy a technologie AI Kuchařky."
+  );
   normalized.createdAt = normalized.createdAt || new Date().toISOString();
   normalized.updatedAt = new Date().toISOString();
   return normalized;
@@ -386,6 +391,13 @@ app.get(["/api", "/api/recipes", "/recipes"], async (req, res) => {
       } catch(e) {}
     }
     
+    recipes = recipes.map((r: any) => {
+      if (!r || typeof r !== "object") return r;
+      const copy: any = { ...r };
+      if (copy.cookingTime !== undefined && copy.cookingTime !== null) copy.cookingTime = String(copy.cookingTime);
+      if (copy.estimatedCookingTime !== undefined && copy.estimatedCookingTime !== null) copy.estimatedCookingTime = String(copy.estimatedCookingTime);
+      return copy;
+    });
     return res.json(recipes);
   } catch (err) {
     console.error("[Recipes DB] Chyba pri nacitani receptu:", err);
