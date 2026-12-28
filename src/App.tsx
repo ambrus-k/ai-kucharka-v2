@@ -62,6 +62,9 @@ import {
 import { Recipe, Nutrition } from "./types";
 import { DEFAULT_RECIPES } from "./defaultRecipes";
 
+declare const __APP_VERSION__: string;
+declare const __APP_BUILD_TIME__: string;
+
 // Check if running inside Google AI Studio environment
 export const isStudioEnv = (() => {
   if (typeof window === "undefined") return false;
@@ -168,6 +171,15 @@ export function formatRecipeDate(isoString?: string): string | null {
   const d = new Date(isoString);
   if (isNaN(d.getTime())) return null;
   return `(${d.getDate()}. ${d.getMonth() + 1}. ${d.getFullYear()})`;
+}
+
+export function formatCzechDateTime(isoString?: string): string {
+  if (!isoString) return "—";
+  const d = new Date(isoString);
+  if (isNaN(d.getTime())) return "—";
+  const hh = String(d.getHours()).padStart(2, "0");
+  const mm = String(d.getMinutes()).padStart(2, "0");
+  return `${d.getDate()}. ${d.getMonth() + 1}. ${d.getFullYear()} ${hh}:${mm}`;
 }
 
 export function isIngredientHeader(ing: string): boolean {
@@ -758,6 +770,7 @@ export default function App() {
   const [paperFontSize, setPaperFontSize] = useState<"normal" | "large" | "extra-large">("normal");
   const [printNotice, setPrintNotice] = useState<string | null>(null);
   const [isRefreshingApp, setIsRefreshingApp] = useState(false);
+  const [lastLoadedAt, setLastLoadedAt] = useState<string>(() => new Date().toISOString());
   const [refreshNotice, setRefreshNotice] = useState<{ text: string; isError?: boolean; count?: number } | null>(null);
 
   // States for search and filter
@@ -1082,6 +1095,7 @@ export default function App() {
       localStorage.setItem("ai_kucharka_recipes", JSON.stringify(cleaned));
       localStorage.setItem("ai_kucharka_initialized", "true");
       setRecipes(cleaned);
+      setLastLoadedAt(new Date().toISOString());
 
       // If user currently views a recipe, refresh it with newest data
       if (selectedRecipe) {
@@ -3672,6 +3686,7 @@ ${separator}`;
       });
       localStorage.setItem("ai_kucharka_recipes", JSON.stringify(cleaned));
       localStorage.setItem("ai_kucharka_initialized", "true");
+      setLastLoadedAt(new Date().toISOString());
     };
 
     loadRecipes();
@@ -6954,6 +6969,13 @@ ${separator}`;
             <span className="text-[#E8E8E1]">|</span>
             <span>Made in cooperation with Culinary Chemistry Lab</span>
           </div>
+        </div>
+        <div className="max-w-[1600px] mx-auto mt-2.5 pt-2.5 border-t border-[#F0EFE9] text-[10px] text-[#9A9A8C]/85 font-mono flex flex-wrap items-center justify-center gap-x-2.5 gap-y-1">
+          <span>Verze: {typeof __APP_VERSION__ !== "undefined" ? __APP_VERSION__ : "v2"}</span>
+          <span>•</span>
+          <span>Aktualizace aplikace: {formatCzechDateTime(typeof __APP_BUILD_TIME__ !== "undefined" ? __APP_BUILD_TIME__ : "")}</span>
+          <span>•</span>
+          <span>Poslední načtení: {formatCzechDateTime(lastLoadedAt)}</span>
         </div>
       </footer>
 
