@@ -637,9 +637,16 @@ export default function App() {
       ? `Nákupní seznam – ${selectedRecipe.title}`
       : "Nákupní seznam – AI Kuchařka";
 
-    const isMobile = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent || "");
+    const isAndroid = /Android/i.test(navigator.userAgent || "");
+    const isIOS = /iPhone|iPad|iPod/i.test(navigator.userAgent || "");
 
-    if (isMobile && typeof navigator !== "undefined" && typeof navigator.share === "function") {
+    if (isAndroid) {
+      const intentUrl = `intent:#Intent;action=android.intent.action.SEND;type=text/plain;package=com.google.android.keep;S.android.intent.extra.SUBJECT=${encodeURIComponent(title)};S.android.intent.extra.TEXT=${encodeURIComponent(listText)};S.browser_fallback_url=https%3A%2F%2Fkeep.google.com;end`;
+      window.location.href = intentUrl;
+      return;
+    }
+
+    if (isIOS && typeof navigator !== "undefined" && typeof navigator.share === "function") {
       try {
         await navigator.share({ title, text: listText });
         return;
@@ -1768,10 +1775,13 @@ export default function App() {
         : updatedRecipe;
 
     const updatedRecipesList = recipes.map(r => r.id === selectedRecipe.id ? updatedRecipe : r);
-    await saveRecipesToStorage(updatedRecipesList, payloadForServer);
-    setSelectedRecipe(updatedRecipe);
-    setIsEditing(false);
-    setIsSavingRecipe(false);
+    try {
+      await saveRecipesToStorage(updatedRecipesList, payloadForServer);
+      setSelectedRecipe(updatedRecipe);
+      setIsEditing(false);
+    } finally {
+      setIsSavingRecipe(false);
+    }
   };
 
   const handleAiEditRecipe = async () => {
@@ -3700,11 +3710,19 @@ ${separator}`;
           : { recipe: cleanedTarget, adminPassword }
         : { recipes: cleaned, adminPassword };
 
-      const response = await fetch("/api/recipes", {
-        method: "POST",
-        headers,
-        body: JSON.stringify(payloadBody),
-      });
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 20000);
+      let response: Response;
+      try {
+        response = await fetch("/api/recipes", {
+          method: "POST",
+          headers,
+          body: JSON.stringify(payloadBody),
+          signal: controller.signal,
+        });
+      } finally {
+        clearTimeout(timeoutId);
+      }
 
       if (response.ok) {
         console.log("Změny kuchařky byly automaticky uloženy do databáze!");
@@ -3727,11 +3745,14 @@ ${separator}`;
       }
     } catch (e: any) {
       console.error("Nepodařilo se odeslat uložení online:", e);
+      const isTimeout = e?.name === "AbortError";
       const toastId = Date.now().toString();
       setToast({
         id: toastId,
-        title: "Chyba spojení s databází",
-        message: "Změny jsou uložené v prohlížeči, ale spojení se serverem selhalo.",
+        title: isTimeout ? "Ukládání vypršelo (timeout)" : "Chyba spojení s databází",
+        message: isTimeout
+          ? "Server neodpověděl do 20 sekund. Změny jsou uložené v prohlížeči, zkuste uložení zopakovat."
+          : "Změny jsou uložené v prohlížeči, ale spojení se serverem selhalo.",
         type: "warn",
       });
       setTimeout(() => {

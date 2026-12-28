@@ -3,7 +3,7 @@ import path from "path";
 import fs from "fs";
 import { GoogleGenAI, Type, ThinkingLevel } from "@google/genai";
 import { initializeApp } from "firebase/app";
-import { getFirestore, collection, getDocs, setDoc, doc, deleteDoc, deleteField } from "firebase/firestore";
+import { getFirestore, collection, getDocs, setDoc, doc, deleteDoc, deleteField } from "firebase/firestore/lite";
 import dotenv from "dotenv";
 
 dotenv.config();
@@ -393,15 +393,26 @@ app.get(["/api", "/api/recipes", "/recipes"], async (req, res) => {
   }
 });
 
+function stripUndefined(obj: Record<string, any>): Record<string, any> {
+  const clean: Record<string, any> = {};
+  for (const [key, value] of Object.entries(obj)) {
+    if (value !== undefined) {
+      clean[key] = value;
+    }
+  }
+  return clean;
+}
+
 app.post(["/api", "/api/recipes", "/recipes"], async (req, res) => {
   try {
     if (!isAuthorized(req)) {
       return res.status(401).json({ error: "Přístup odepřen. Vyžadováno administrátorské přihlášení." });
     }
 
-    // Fast single-recipe upsert (ideal for mobile/tablet & Vercel)
+    // Fast single-recipe upsert (stateless REST write via firebase/firestore/lite)
     if (req.body && req.body.recipe && typeof req.body.recipe === "object") {
-      const r: any = { ...req.body.recipe };
+      const t0 = Date.now();
+      const r: any = stripUndefined({ ...req.body.recipe });
       r.id = r.id || slugify(r.title || `recipe-${Date.now()}`);
       const firestorePayload: any = { ...r };
       if (r.nutritionPer100g === null) {
@@ -409,12 +420,15 @@ app.post(["/api", "/api/recipes", "/recipes"], async (req, res) => {
         delete r.nutritionPer100g;
       }
       await setDoc(doc(db, "recipes", r.id), firestorePayload, { merge: true });
+      console.log(`[Recipes DB] Saved recipe ${r.id} in ${Date.now() - t0}ms`);
       return res.json({ success: true, recipe: r });
     }
 
     // Fast single-recipe delete
     if (req.body && req.body.deleteId) {
+      const t0 = Date.now();
       await deleteDoc(doc(db, "recipes", String(req.body.deleteId)));
+      console.log(`[Recipes DB] Deleted recipe ${req.body.deleteId} in ${Date.now() - t0}ms`);
       return res.json({ success: true, deletedId: req.body.deleteId });
     }
 
@@ -426,9 +440,10 @@ app.post(["/api", "/api/recipes", "/recipes"], async (req, res) => {
     const activeIds = new Set();
     for (const r of recipesList) {
       if (!r) continue;
-      r.id = r.id || slugify(r.title);
-      activeIds.add(r.id);
-      await setDoc(doc(db, "recipes", r.id), r, { merge: true });
+      const cleanRecipe = stripUndefined(r);
+      cleanRecipe.id = cleanRecipe.id || slugify(cleanRecipe.title);
+      activeIds.add(cleanRecipe.id);
+      await setDoc(doc(db, "recipes", cleanRecipe.id), cleanRecipe, { merge: true });
     }
     const recipesSnapshot = await getDocs(collection(db, "recipes"));
     const existingIds = recipesSnapshot.docs.map(doc => doc.id);
