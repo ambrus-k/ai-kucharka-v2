@@ -118,9 +118,9 @@
     margin-top: 8px !important;
   }
 
-  .printable-recipe-sheet .space-y-3.5 > * + *,
+  .printable-recipe-sheet .space-y-3\.5 > * + *,
   .printable-recipe-sheet .space-y-3 > * + *,
-  .printable-recipe-sheet .space-y-2.5 > * + *,
+  .printable-recipe-sheet .space-y-2\.5 > * + *,
   .printable-recipe-sheet .space-y-2 > * + * {
     margin-top: 3px !important;
   }

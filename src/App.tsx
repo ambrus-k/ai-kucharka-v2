@@ -85,7 +85,7 @@ const REMOTE_DB_URL = (() => {
   // 2. Look for personal GitHub username override in localStorage for sharing
   const storedGithubName = localStorage.getItem("ai_kucharka_github_username");
   if (storedGithubName && storedGithubName.trim() !== "") {
-    const repo = localStorage.getItem("ai_kucharka_github_repo") || "ai-kucharka";
+    const repo = localStorage.getItem("ai_kucharka_github_repo") || "ai-kucharka-v2";
     const branch = localStorage.getItem("ai_kucharka_github_branch") || "main";
     const path = localStorage.getItem("ai_kucharka_github_path") || "recipes.json";
     return `https://raw.githubusercontent.com/${storedGithubName.trim()}/${repo.trim()}/${branch.trim()}/${path.trim()}`;
@@ -93,12 +93,33 @@ const REMOTE_DB_URL = (() => {
 
   // 3. Fallback when NOT in Studio (the live Vercel version): always load from main repo
   if (!isStudioEnv) {
-    return "https://raw.githubusercontent.com/ambrus-k/ai-kucharka/main/recipes.json";
+    return "https://raw.githubusercontent.com/ambrus-k/ai-kucharka-v2/main/recipes.json";
   }
 
   // 4. Default template in Studio
-  return "https://raw.githubusercontent.com/ambrus-k/ai-kucharka/main/recipes.json";
+  return "https://raw.githubusercontent.com/ambrus-k/ai-kucharka-v2/main/recipes.json";
 })();
+
+async function readApiError(response: Response, fallback: string): Promise<string> {
+  const raw = await response.text().catch(() => "");
+  if (raw) {
+    try {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed.error === "string" && parsed.error.trim()) {
+        return parsed.error;
+      }
+      if (parsed && typeof parsed.message === "string" && parsed.message.trim()) {
+        return parsed.message;
+      }
+    } catch {
+      const snippet = raw.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim().slice(0, 180);
+      if (snippet) {
+        return `${fallback} (HTTP ${response.status}: ${snippet})`;
+      }
+    }
+  }
+  return `${fallback} (HTTP ${response.status})`;
+}
 
 
 export interface ParsedIngredient {
@@ -628,7 +649,7 @@ export default function App() {
   const [isAdmin, setIsAdmin] = useState(false);
   const [adminPassword, setAdminPassword] = useState("");
   const [showAdminSettingsModal, setShowAdminSettingsModal] = useState(false);
-  const [activeAdminTab, setActiveAdminTab] = useState<"backup" | "github" | "diagnostics" | "categories">("backup");
+  const [activeAdminTab, setActiveAdminTab] = useState<"backup" | "diagnostics" | "categories">("backup");
 
   // States for diagnostic test panel
   const [isDiagnosing, setIsDiagnosing] = useState(false);
@@ -705,25 +726,8 @@ export default function App() {
 
   // States for Admin Login & Server-side recipes database
   const [showLoginModal, setShowLoginModal] = useState(false);
-  const [activeTab, setActiveTab] = useState<"admin" | "github">("admin");
-  const [githubUser, setGithubUser] = useState(() => localStorage.getItem("ai_kucharka_github_username") || "ambrus-k");
-  const [githubRepo, setGithubRepo] = useState(() => localStorage.getItem("ai_kucharka_github_repo") || "ai-kucharka");
-  const [githubToken, setGithubToken] = useState(() => localStorage.getItem("ai_kucharka_github_token") || "");
-  const [githubBranch, setGithubBranch] = useState(() => localStorage.getItem("ai_kucharka_github_branch") || "main");
-  const [githubPath, setGithubPath] = useState(() => localStorage.getItem("ai_kucharka_github_path") || "recipes.json");
   const [serverlessApiError, setServerlessApiError] = useState<string | null>(null);
   const [serverlessApiSuccess, setServerlessApiSuccess] = useState<boolean>(false);
-
-  // Connection testing states
-  const [isTestingConnection, setIsTestingConnection] = useState(false);
-  const [githubStatusResult, setGithubStatusResult] = useState<any | null>(null);
-  const [isSavingGithubConfig, setIsSavingGithubConfig] = useState(false);
-  const [saveGithubConfigSuccess, setSaveGithubConfigSuccess] = useState<string | null>(null);
-
-  // Manual GitHub sync states
-  const [isManualSyncing, setIsManualSyncing] = useState(false);
-  const [isCodeSyncing, setIsCodeSyncing] = useState(false);
-  const [manualSyncResult, setManualSyncResult] = useState<{ success: boolean; message: string } | null>(null);
 
   // Category Editor states
   const [showCategoryEditorModal, setShowCategoryEditorModal] = useState(false);
@@ -935,192 +939,6 @@ export default function App() {
     }
   };
 
-  // Load GitHub config from server when modal is opened
-  useEffect(() => {
-    if (showLoginModal) {
-      const fetchGithubConfig = async () => {
-        try {
-          const res = await fetch("/api/github-config");
-          if (res.ok) {
-            const data = await res.json();
-            if (data.username) setGithubUser(data.username);
-            if (data.repo) setGithubRepo(data.repo);
-            if (data.token) setGithubToken(data.token);
-            if (data.branch) setGithubBranch(data.branch);
-          }
-        } catch (err) {
-          console.error("Nepodařilo se načíst GitHub konfiguraci ze serveru:", err);
-        }
-      };
-      fetchGithubConfig();
-    }
-  }, [showLoginModal]);
-
-  const handleTestGithubConnection = async (userVal: string, repoVal: string, branchVal: string, tokenVal: string) => {
-    setIsTestingConnection(true);
-    setGithubStatusResult(null);
-    try {
-      const headers: Record<string, string> = {
-        "x-github-username": userVal,
-        "x-github-repo": repoVal,
-        "x-github-branch": branchVal,
-      };
-      if (tokenVal) {
-        headers["x-github-token"] = tokenVal;
-      }
-      const res = await fetch("/api/github-status", { headers });
-      if (res.ok) {
-        const data = await res.json();
-        setGithubStatusResult(data);
-      } else {
-        const errText = await res.text();
-        setGithubStatusResult({
-          connected: false,
-          errorMessage: `Server vrátil chybu: ${errText || res.statusText}`,
-        });
-      }
-    } catch (err: any) {
-      setGithubStatusResult({
-        connected: false,
-        errorMessage: `Nelze se spojit se serverem: ${err?.message || err}`,
-      });
-    } finally {
-      setIsTestingConnection(false);
-    }
-  };
-
-  const handleSaveGithubConfig = async (userVal: string, repoVal: string, branchVal: string, tokenVal: string) => {
-    setIsSavingGithubConfig(true);
-    setSaveGithubConfigSuccess(null);
-    try {
-      const res = await fetch("/api/github-config", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
-          username: userVal,
-          repo: repoVal,
-          branch: branchVal,
-          token: tokenVal,
-        }),
-      });
-      if (res.ok) {
-        setSaveGithubConfigSuccess("Konfigurace byla úspěšně uložena na server!");
-        localStorage.setItem("ai_kucharka_github_username", userVal);
-        localStorage.setItem("ai_kucharka_github_repo", repoVal);
-        localStorage.setItem("ai_kucharka_github_branch", branchVal);
-        localStorage.setItem("ai_kucharka_github_token", tokenVal);
-        
-        // Reload after success to pull new recipes
-        setTimeout(() => {
-          window.location.reload();
-        }, 1500);
-      } else {
-        const data = await res.json().catch(() => ({}));
-        setGithubStatusResult({
-          connected: false,
-          errorMessage: `Chyba ukládání: ${data.error || "Neznámá chyba"}`,
-        });
-      }
-    } catch (err: any) {
-      setGithubStatusResult({
-        connected: false,
-        errorMessage: `Chyba připojení při ukládání: ${err?.message || err}`,
-      });
-    } finally {
-      setIsSavingGithubConfig(false);
-    }
-  };
-
-  
-  const handleCodeSync = async () => {
-    setIsCodeSyncing(true);
-    setManualSyncResult(null);
-    try {
-      const headers: Record<string, string> = {
-        "Content-Type": "application/json"
-      };
-
-      const storedUser = localStorage.getItem("ai_kucharka_github_username") || "ambrus-k";
-      const storedRepo = localStorage.getItem("ai_kucharka_github_repo") || "ai-kucharka";
-      const storedBranch = localStorage.getItem("ai_kucharka_github_branch") || "main";
-      const storedToken = localStorage.getItem("ai_kucharka_github_token") || "";
-
-      if (storedUser) headers["x-github-username"] = storedUser;
-      if (storedRepo) headers["x-github-repo"] = storedRepo;
-      if (storedBranch) headers["x-github-branch"] = storedBranch;
-      if (storedToken) headers["x-github-token"] = storedToken;
-      if (adminPassword) headers["x-admin-password"] = adminPassword;
-
-      const response = await fetch("/api/sync-codebase", {
-        method: "POST",
-        headers,
-        body: JSON.stringify({ adminPassword })
-      });
-
-      const data = await response.json();
-      if (response.ok && data.success) {
-        setManualSyncResult({ success: true, message: data.message });
-      } else {
-        setManualSyncResult({ success: false, message: data.error || "Odesílání kódu selhalo." });
-      }
-    } catch (error) {
-      console.error(error);
-      setManualSyncResult({ success: false, message: "Nepodařilo se připojit k serveru pro odeslání kódu." });
-    } finally {
-      setIsCodeSyncing(false);
-    }
-  };
-
-  const handleManualGithubSync = async () => {
-    setIsManualSyncing(true);
-    setManualSyncResult(null);
-    try {
-      const headers: Record<string, string> = {
-        "Content-Type": "application/json"
-      };
-
-      const storedUser = localStorage.getItem("ai_kucharka_github_username") || "ambrus-k";
-      const storedRepo = localStorage.getItem("ai_kucharka_github_repo") || "ai-kucharka";
-      const storedBranch = localStorage.getItem("ai_kucharka_github_branch") || "main";
-      const storedToken = localStorage.getItem("ai_kucharka_github_token") || "";
-
-      if (storedUser) headers["x-github-username"] = storedUser;
-      if (storedRepo) headers["x-github-repo"] = storedRepo;
-      if (storedBranch) headers["x-github-branch"] = storedBranch;
-      if (storedToken) headers["x-github-token"] = storedToken;
-      if (adminPassword) headers["x-admin-password"] = adminPassword;
-
-      const response = await fetch("/api/sync-github", {
-        method: "POST",
-        headers,
-        body: JSON.stringify({ adminPassword })
-      });
-
-      const data = await response.json();
-      if (response.ok && data.success) {
-        setManualSyncResult({ success: true, message: data.message });
-        // Refresh recipes locally to make sure we've updated local list
-        const freshRes = await fetch("/api/recipes", { headers });
-        if (freshRes.ok) {
-          const freshData = await freshRes.json();
-          const list = Array.isArray(freshData) ? freshData : (freshData.recipes || []);
-          if (list && list.length > 0) {
-            setRecipes(list);
-            localStorage.setItem("ai_kucharka_recipes", JSON.stringify(list));
-          }
-        }
-      } else {
-        setManualSyncResult({ success: false, message: data.error || "Synchronizace selhala." });
-      }
-    } catch (err: any) {
-      setManualSyncResult({ success: false, message: `Chyba spojení: ${err.message || err}` });
-    } finally {
-      setIsManualSyncing(false);
-    }
-  };
-
   const handleRefreshAppAndDatabase = async () => {
     if (isRefreshingApp) return;
     setIsRefreshingApp(true);
@@ -1130,7 +948,7 @@ export default function App() {
         "Pragma": "no-cache",
       };
       const storedUser = localStorage.getItem("ai_kucharka_github_username") || "ambrus-k";
-      const storedRepo = localStorage.getItem("ai_kucharka_github_repo") || "ai-kucharka";
+      const storedRepo = localStorage.getItem("ai_kucharka_github_repo") || "ai-kucharka-v2";
       const storedBranch = localStorage.getItem("ai_kucharka_github_branch") || "main";
       const storedToken = localStorage.getItem("ai_kucharka_github_token") || "";
       if (storedUser) headers["x-github-username"] = storedUser;
@@ -1145,8 +963,7 @@ export default function App() {
       });
 
       if (!response.ok) {
-        const errData = await response.json().catch(() => ({}));
-        throw new Error(errData.error || `Chyba serveru (${response.status})`);
+        throw new Error(await readApiError(response, "Chyba serveru při načítání receptů"));
       }
 
       const data = await response.json();
@@ -1287,21 +1104,23 @@ export default function App() {
     setAcceptAuditInstructions(true);
 
     try {
-      // Use currently edited values so the audit reflects user modifications
-      const recipeToAudit = {
-        ...selectedRecipe,
-        title: editTitle,
-        summary: editSummary,
-        ingredients: editIngredientsText.split("\n").map(i => i.trim()).filter(Boolean),
-        instructions: editInstructionsText.split("\n").map(i => i.trim()).filter(Boolean),
-        applianceTips: editApplianceTips,
-        expertJustification: editExpertJustification,
-        applianceType: editApplianceType,
-        cookingTime: editCookingTime,
-        estimatedCookingTime: editEstimatedCookingTime.trim() || editCookingTime || "20 min",
-        difficulty: editDifficulty,
-        category: editCategory,
-      };
+      // Use currently edited values only when in editing mode; otherwise audit the selected recipe directly
+      const recipeToAudit = isEditing
+        ? {
+            ...selectedRecipe,
+            title: editTitle,
+            summary: editSummary,
+            ingredients: editIngredientsText.split("\n").map(i => i.trim()).filter(Boolean),
+            instructions: editInstructionsText.split("\n").map(i => i.trim()).filter(Boolean),
+            applianceTips: editApplianceTips,
+            expertJustification: editExpertJustification,
+            applianceType: editApplianceType,
+            cookingTime: editCookingTime,
+            estimatedCookingTime: editEstimatedCookingTime.trim() || editCookingTime || "20 min",
+            difficulty: editDifficulty,
+            category: editCategory,
+          }
+        : selectedRecipe;
 
       const response = await fetch("/api/audit-recipe", {
         method: "POST",
@@ -1317,8 +1136,7 @@ export default function App() {
       });
 
       if (!response.ok) {
-        const errData = await response.json();
-        throw new Error(errData.error || "Při kontrole receptu se vyskytla chyba.");
+        throw new Error(await readApiError(response, "Při kontrole receptu se vyskytla chyba."));
       }
 
       const data = await response.json();
@@ -1347,7 +1165,7 @@ export default function App() {
 
       sendWorkFinishedNotification(
         "Vědecká kontrola dokončena",
-        `Rozbor receptu "${selectedRecipe.title}" pomocí Gemini 3.1 Pro proběhl úspěšně.`
+        `Rozbor receptu "${selectedRecipe.title}" pomocí Gemini Helium proběhl úspěšně.`
       );
 
     } catch (err: any) {
@@ -1627,6 +1445,9 @@ export default function App() {
     }
     if (showLoginModal) {
       setShowLoginModal(false);
+      if (window.location.hash === "#prihlaseni") {
+        window.history.replaceState(null, "", window.location.pathname + window.location.search);
+      }
       return;
     }
     if (showExportView) {
@@ -1897,8 +1718,7 @@ export default function App() {
       });
 
       if (!response.ok) {
-        const errorData = await response.json();
-        throw new Error(errorData.error || "Při úpravě receptu AI se vyskytla chyba.");
+        throw new Error(await readApiError(response, "Při úpravě receptu AI se vyskytla chyba."));
       }
 
       const data = await response.json();
@@ -2213,8 +2033,7 @@ export default function App() {
       });
 
       if (!response.ok) {
-        const errData = await response.json().catch(() => ({}));
-        throw new Error(errData.error || `Chyba serveru (${response.status}).`);
+        throw new Error(await readApiError(response, "Chyba serveru při komunikaci s Gemini chatem."));
       }
 
       const data = await response.json();
@@ -2341,8 +2160,7 @@ export default function App() {
       clearInterval(modalInterval);
 
       if (!response.ok) {
-        const errorData = await response.json();
-        throw new Error(errorData.error || "Při generování receptu přes AI nastala chyba.");
+        throw new Error(await readApiError(response, "Při generování receptu přes AI nastala chyba."));
       }
 
       const data = await response.json();
@@ -2408,8 +2226,7 @@ export default function App() {
       });
       
       if (!response.ok) {
-        const data = await response.json();
-        throw new Error(data.error || "Neplatný kulinářský API klíč.");
+        throw new Error(await readApiError(response, "Neplatný kulinářský API klíč."));
       }
       
       localStorage.setItem("admin_password_token", passwordToVerify);
@@ -2470,7 +2287,7 @@ export default function App() {
       setDiagnosticsStepIndex(1);
       await sleep(700);
 
-      setDiagnosticsProgressText("Navazování spojení s Google Gemini AI (gemini-3.1-pro-preview)...");
+      setDiagnosticsProgressText("Navazování spojení s Google Gemini AI (gemini-helium)...");
       setDiagnosticsProgressPercent(60);
       setDiagnosticsStepIndex(2);
 
@@ -2479,7 +2296,7 @@ export default function App() {
         "x-admin-password": adminPassword,
       };
       const storedUser = localStorage.getItem("ai_kucharka_github_username") || "ambrus-k";
-      const storedRepo = localStorage.getItem("ai_kucharka_github_repo") || "ai-kucharka";
+      const storedRepo = localStorage.getItem("ai_kucharka_github_repo") || "ai-kucharka-v2";
       const storedBranch = localStorage.getItem("ai_kucharka_github_branch") || "main";
       const storedToken = localStorage.getItem("ai_kucharka_github_token") || "";
 
@@ -2496,8 +2313,7 @@ export default function App() {
       });
 
       if (!response.ok) {
-        const errData = await response.json();
-        throw new Error(errData.error || "Nepodařilo se spustit diagnostiku.");
+        throw new Error(await readApiError(response, "Nepodařilo se spustit diagnostiku."));
       }
       const data = await response.json();
 
@@ -3660,7 +3476,7 @@ ${separator}`;
       try {
         const headers: Record<string, string> = {};
         const storedUser = localStorage.getItem("ai_kucharka_github_username") || "ambrus-k";
-        const storedRepo = localStorage.getItem("ai_kucharka_github_repo") || "ai-kucharka";
+        const storedRepo = localStorage.getItem("ai_kucharka_github_repo") || "ai-kucharka-v2";
         const storedBranch = localStorage.getItem("ai_kucharka_github_branch") || "main";
         const storedToken = localStorage.getItem("ai_kucharka_github_token") || "";
 
@@ -3768,7 +3584,7 @@ ${separator}`;
       };
 
       const storedUser = localStorage.getItem("ai_kucharka_github_username") || "ambrus-k";
-      const storedRepo = localStorage.getItem("ai_kucharka_github_repo") || "ai-kucharka";
+      const storedRepo = localStorage.getItem("ai_kucharka_github_repo") || "ai-kucharka-v2";
       const storedBranch = localStorage.getItem("ai_kucharka_github_branch") || "main";
       const storedToken = localStorage.getItem("ai_kucharka_github_token") || "";
 
@@ -4061,8 +3877,7 @@ ${separator}`;
       });
 
       if (!response.ok) {
-        const errorData = await response.json();
-        throw new Error(errorData.error || "Při vylepšování receptu se vyskytla chyba.");
+        throw new Error(await readApiError(response, "Při vylepšování receptu se vyskytla chyba."));
       }
 
       const data = await response.json();
@@ -5187,14 +5002,14 @@ ${separator}`;
                           <div className="text-center space-y-3">
                             <p className="text-sm font-bold text-emerald-400 flex items-center justify-center gap-1.5">
                               <span className="inline-block h-2 w-2 bg-emerald-500 rounded-full animate-ping"></span>
-                              Zpracovávám pomocí Gemini 3.1 Pro...
+                              Zpracovávám pomocí Gemini Helium...
                             </p>
                             <p className="text-xs text-slate-400 max-w-md mx-auto leading-relaxed">
-                              Právě probíhá kompletní kulinářský audit s vědeckým kulinářským modelem <strong className="text-emerald-300">Gemini 3.1 Pro</strong>. Recept prochází chemickou simulací reakcí surovin, vyvažováním chutí a eliminací konzervantů.
+                              Právě probíhá kompletní kulinářský audit s vědeckým kulinářským modelem <strong className="text-emerald-300">Gemini Helium</strong>. Recept prochází chemickou simulací reakcí surovin, vyvažováním chutí a eliminací konzervantů.
                             </p>
                             <div className="text-[10px] text-slate-500 font-mono flex items-center justify-center gap-1 bg-slate-950 p-2 rounded-lg max-w-sm mx-auto border border-slate-800">
                               <span>🚀 Aktivní relace: </span>
-                              <span className="text-emerald-400 font-bold">gemini-3.1-pro-preview</span>
+                              <span className="text-emerald-400 font-bold">gemini-helium</span>
                             </div>
                             <button
                               type="button"
@@ -5704,7 +5519,7 @@ ${separator}`;
                         </div>
                         <div className="text-[10px] text-[#92400E] font-mono font-bold bg-amber-50 px-2 py-1 rounded-lg border border-amber-200/40 flex items-center gap-1">
                           <span className="h-1.5 w-1.5 rounded-full bg-emerald-500 animate-pulse"></span>
-                          Aktivní model: Gemini 3.1 Pro
+                          Aktivní model: Gemini Helium
                         </div>
                       </div>
                       {editError && (
@@ -6158,11 +5973,11 @@ ${separator}`;
                   </div>
                 ) : (
                   <>
-                    {/* TOP RECIPE CONTROLS TOOLBAR (Single horizontal row) */}
-                    <div className="no-print bg-[#FDFBF7] border border-[#E8E4DB] rounded-2xl p-2.5 sm:p-3 shadow-2xs mb-6 flex flex-row items-center justify-between gap-2 overflow-x-auto select-none no-scrollbar">
+                    {/* TOP RECIPE CONTROLS TOOLBAR */}
+                    <div className="no-print bg-[#FDFBF7] border border-[#E8E4DB] rounded-2xl p-2.5 sm:p-3 shadow-2xs mb-6 flex flex-wrap items-center justify-between gap-2 select-none">
                       
                       {/* Left Group: Servings & Font Size */}
-                      <div className="flex items-center gap-2 shrink-0">
+                      <div className="flex flex-wrap items-center gap-2">
                         {/* Počet porcí (Servings controller) */}
                         <div className="flex items-center gap-1 bg-white border border-[#E8E4DB] rounded-xl p-1 font-sans text-xs shadow-2xs shrink-0">
                           <span className="px-1.5 font-bold text-[#555] flex items-center gap-1 whitespace-nowrap">
@@ -6236,7 +6051,7 @@ ${separator}`;
                       </div>
 
                       {/* Right Group: Export & Print Actions */}
-                      <div className="flex items-center gap-1.5 shrink-0">
+                      <div className="flex flex-wrap items-center gap-1.5">
                         {/* Stáhnout text (TXT) */}
                         <button
                           type="button"
@@ -7025,271 +6840,99 @@ ${separator}`;
               <div className="flex items-center gap-2">
                 <Lock className="h-5 w-5 text-[#52B788]" />
                 <h3 className="font-bold text-lg tracking-tight">
-                  {activeTab === "admin" ? "Administrátorské přihlášení" : "Propojení s GitHubem"}
+                  Administrátorské přihlášení
                 </h3>
               </div>
               <button
                 type="button"
                 onClick={() => {
-                  handleGoBack();
+                  setShowLoginModal(false);
                   setLoginError(null);
-                  setGithubStatusResult(null);
-                  setSaveGithubConfigSuccess(null);
+                  if (window.location.hash === "#prihlaseni") {
+                    window.history.replaceState(null, "", window.location.pathname + window.location.search);
+                  }
                 }}
-                className="text-white/80 hover:text-white hover:bg-white/10 p-1.5 rounded-lg transition-all"
+                className="text-white/80 hover:text-white hover:bg-white/10 p-1.5 rounded-lg transition-all cursor-pointer"
               >
                 <X className="h-5 w-5" />
               </button>
             </div>
 
-            {/* Navigation Tabs */}
-            <div className="flex border-b border-[#E8E8E1] bg-[#F4F3EA] px-2 pt-2">
-              <button
-                type="button"
-                onClick={() => {
-                  setActiveTab("admin");
-                  setGithubStatusResult(null);
-                  setSaveGithubConfigSuccess(null);
-                }}
-                className={`px-4 py-2 text-xs font-bold rounded-t-xl transition-all ${
-                  activeTab === "admin"
-                    ? "bg-[#FDFCF7] text-[#1B4332] border-t border-x border-[#E8E8E1] -mb-[1px]"
-                    : "text-slate-500 hover:text-slate-800"
-                }`}
-              >
-                🔒 Administrátorské přihlášení
-              </button>
-              {isAdmin && (
+            {/* Content: Admin Password */}
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                const form = e.currentTarget;
+                const passwordInput = form.elements.namedItem("adminPassword") as HTMLInputElement;
+                const success = await handleLoginWithPassword(passwordInput.value);
+                if (success) {
+                  setShowLoginModal(false);
+                  if (window.location.hash === "#prihlaseni") {
+                    window.history.replaceState(null, "", window.location.pathname + window.location.search);
+                  }
+                }
+              }}
+              className="p-6 space-y-4 text-slate-700 flex flex-col flex-1"
+            >
+              <div className="space-y-2">
+                <label className="block text-sm font-bold text-[#1B4332]">
+                  Kulinářský API klíč (Administrační heslo)
+                </label>
+                <input
+                  type="password"
+                  name="adminPassword"
+                  placeholder="Zadejte heslo..."
+                  required
+                  disabled={isLoginLoading}
+                  className="w-full px-4 py-2.5 bg-white border border-[#E8E8E1] rounded-xl focus:outline-none focus:ring-2 focus:ring-[#1B4332] focus:border-transparent font-sans text-sm disabled:bg-slate-50 disabled:text-slate-400"
+                />
+              </div>
+
+              {loginError && (
+                <div className="p-3 bg-red-50 border border-red-200 text-red-800 rounded-xl text-xs flex items-center gap-2">
+                  <AlertCircle className="h-4 w-4 text-red-600 shrink-0" />
+                  <span>{loginError}</span>
+                </div>
+              )}
+
+              {/* Instructions on how to set/configure it */}
+              <div className="bg-amber-50 border border-amber-200 text-amber-900 rounded-xl p-4 text-[11px] leading-relaxed space-y-1.5">
+                <p className="font-bold uppercase tracking-wider text-amber-950 flex items-center gap-1">
+                  💡 Jak nastavit nebo změnit heslo (Vercel / lokálně)?
+                </p>
+                <p>
+                  Vaše administrátorské heslo se ověřuje bezpečně na serveru pomocí proměnné <code className="font-mono bg-amber-100 px-1 py-0.5 rounded font-bold">ADMIN_PASSWORD</code>:
+                </p>
+                <ol className="list-decimal pl-4 space-y-1">
+                  <li>Na <strong>Vercelu</strong>: otevřete <em>Settings → Environment Variables</em> a nastavte <code className="font-mono bg-amber-100 px-1 py-0.5 rounded font-bold">ADMIN_PASSWORD</code> (po změně spusťte Redeploy).</li>
+                  <li><strong>Lokálně</strong>: nastavte stejnou proměnnou <code className="font-mono bg-amber-100 px-1 py-0.5 rounded font-bold">ADMIN_PASSWORD</code> v souboru <code className="font-mono bg-amber-100 px-1 py-0.5 rounded font-bold">.env</code>.</li>
+                </ol>
+              </div>
+
+              {/* Footer */}
+              <div className="pt-2 flex justify-end gap-3 mt-auto">
                 <button
                   type="button"
                   onClick={() => {
-                    setActiveTab("github");
-                  }}
-                  className={`px-4 py-2 text-xs font-bold rounded-t-xl transition-all ${
-                    activeTab === "github"
-                      ? "bg-[#FDFCF7] text-[#1B4332] border-t border-x border-[#E8E8E1] -mb-[1px]"
-                      : "text-slate-500 hover:text-slate-800"
-                  }`}
-                >
-                  🐙 GitHub Připojení
-                </button>
-              )}
-            </div>
-
-            {/* Content Tab 1: Admin Password */}
-            {activeTab === "admin" && (
-              <form
-                onSubmit={async (e) => {
-                  e.preventDefault();
-                  const form = e.currentTarget;
-                  const passwordInput = form.elements.namedItem("adminPassword") as HTMLInputElement;
-                  const success = await handleLoginWithPassword(passwordInput.value);
-                  if (success) {
                     setShowLoginModal(false);
-                  }
-                }}
-                className="p-6 space-y-4 text-slate-700 flex flex-col flex-1"
-              >
-                <div className="space-y-2">
-                  <label className="block text-sm font-bold text-[#1B4332]">
-                    Kulinářský API klíč (Administrační heslo)
-                  </label>
-                  <input
-                    type="password"
-                    name="adminPassword"
-                    placeholder="Zadejte heslo..."
-                    required
-                    disabled={isLoginLoading}
-                    className="w-full px-4 py-2.5 bg-white border border-[#E8E8E1] rounded-xl focus:outline-none focus:ring-2 focus:ring-[#1B4332] focus:border-transparent font-sans text-sm disabled:bg-slate-50 disabled:text-slate-400"
-                  />
-                </div>
-
-                {loginError && (
-                  <div className="p-3 bg-red-50 border border-red-200 text-red-800 rounded-xl text-xs flex items-center gap-2">
-                    <AlertCircle className="h-4 w-4 text-red-600 shrink-0" />
-                    <span>{loginError}</span>
-                  </div>
-                )}
-
-                {/* Instructions on how to set/configure it */}
-                <div className="bg-amber-50 border border-amber-200 text-amber-900 rounded-xl p-4 text-[11px] leading-relaxed space-y-1.5">
-                  <p className="font-bold uppercase tracking-wider text-amber-950 flex items-center gap-1">
-                    💡 Jak nastavit nebo změnit heslo (Vercel / AI Studio)?
-                  </p>
-                  <p>
-                    Vaše administrátorské heslo se ověřuje bezpečně na serveru pomocí proměnné <code className="font-mono bg-amber-100 px-1 py-0.5 rounded font-bold">ADMIN_PASSWORD</code>:
-                  </p>
-                  <ol className="list-decimal pl-4 space-y-1">
-                    <li>Na <strong>Vercelu</strong>: otevřete <em>Settings → Environment Variables</em> a nastavte <code className="font-mono bg-amber-100 px-1 py-0.5 rounded font-bold">ADMIN_PASSWORD</code> (po změně spusťte Redeploy).</li>
-                    <li>V <strong>AI Studiu / lokálně</strong>: nastavte stejnou proměnnou <code className="font-mono bg-amber-100 px-1 py-0.5 rounded font-bold">ADMIN_PASSWORD</code> v Secrets nebo souboru <code className="font-mono bg-amber-100 px-1 py-0.5 rounded font-bold">.env</code>.</li>
-                  </ol>
-                </div>
-
-                {/* Footer */}
-                <div className="pt-2 flex justify-end gap-3 mt-auto">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setShowLoginModal(false);
-                      setLoginError(null);
-                    }}
-                    className="px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 hover:text-slate-800 rounded-xl text-sm font-semibold transition-all cursor-pointer border border-slate-200"
-                  >
-                    Zavřít
-                  </button>
-                  <button
-                    type="submit"
-                    disabled={isLoginLoading}
-                    className="px-4 py-2 bg-[#1B4332] hover:bg-[#153528] text-white rounded-xl text-sm font-bold shadow-sm transition-all cursor-pointer disabled:bg-slate-300 disabled:text-slate-500 disabled:cursor-not-allowed flex items-center gap-1.5"
-                  >
-                    {isLoginLoading ? "Ověřování..." : "Přihlásit se"}
-                  </button>
-                </div>
-              </form>
-            )}
-
-            {/* Content Tab 2: GitHub Config (Admin Only) */}
-            {activeTab === "github" && isAdmin && (
-              <div className="p-6 space-y-4 text-slate-700 flex flex-col flex-1 overflow-y-auto max-h-[70vh]">
-                <div className="grid grid-cols-2 gap-3">
-                  <div className="space-y-1.5">
-                    <label className="block text-xs font-bold text-[#1B4332]">
-                      Uživatel / Vlastník
-                    </label>
-                    <input
-                      type="text"
-                      value={githubUser}
-                      onChange={(e) => setGithubUser(e.target.value)}
-                      placeholder="ambrus-k"
-                      className="w-full px-3 py-2 bg-white border border-[#E8E8E1] rounded-xl focus:outline-none focus:ring-2 focus:ring-[#1B4332] focus:border-transparent font-sans text-xs"
-                    />
-                  </div>
-                  <div className="space-y-1.5">
-                    <label className="block text-xs font-bold text-[#1B4332]">
-                      Repozitář
-                    </label>
-                    <input
-                      type="text"
-                      value={githubRepo}
-                      onChange={(e) => setGithubRepo(e.target.value)}
-                      placeholder="ai-kucharka"
-                      className="w-full px-3 py-2 bg-white border border-[#E8E8E1] rounded-xl focus:outline-none focus:ring-2 focus:ring-[#1B4332] focus:border-transparent font-sans text-xs"
-                    />
-                  </div>
-                </div>
-
-                <div className="space-y-1.5">
-                  <label className="block text-xs font-bold text-[#1B4332]">
-                    Větev repozitáře
-                  </label>
-                  <input
-                    type="text"
-                    value={githubBranch}
-                    onChange={(e) => setGithubBranch(e.target.value)}
-                    placeholder="main"
-                    className="w-full px-3 py-2 bg-white border border-[#E8E8E1] rounded-xl focus:outline-none focus:ring-2 focus:ring-[#1B4332] focus:border-transparent font-sans text-xs"
-                  />
-                </div>
-
-                <div className="space-y-1.5">
-                  <label className="block text-xs font-bold text-[#1B4332]">
-                    GitHub Personal Access Token (PAT)
-                  </label>
-                  <input
-                    type="password"
-                    value={githubToken}
-                    onChange={(e) => setGithubToken(e.target.value)}
-                    placeholder={githubToken ? "PONECHAT_STÁVAJÍCÍ" : "ghp_..."}
-                    className="w-full px-3 py-2 bg-white border border-[#E8E8E1] rounded-xl focus:outline-none focus:ring-2 focus:ring-[#1B4332] focus:border-transparent font-sans text-xs"
-                  />
-                </div>
-
-                {githubStatusResult && (
-                  <div className={`p-3 rounded-xl text-xs flex items-start gap-2 border ${
-                    githubStatusResult.connected 
-                      ? "bg-emerald-50 border-emerald-200 text-emerald-800" 
-                      : "bg-red-50 border-red-200 text-red-800"
-                  }`}>
-                    <AlertCircle className={`h-4 w-4 shrink-0 ${githubStatusResult.connected ? "text-emerald-600" : "text-red-600"}`} />
-                    <div className="space-y-0.5">
-                      <p className="font-bold">{githubStatusResult.connected ? "Úspěšně propojeno" : "Chyba připojení"}</p>
-                      <p className="opacity-90">{githubStatusResult.message || githubStatusResult.errorMessage}</p>
-                    </div>
-                  </div>
-                )}
-
-                {saveGithubConfigSuccess && (
-                  <div className="p-3 bg-emerald-50 border border-emerald-200 text-emerald-800 rounded-xl text-xs flex items-center gap-2">
-                    <Check className="h-4 w-4 text-emerald-600 shrink-0" />
-                    <span>{saveGithubConfigSuccess}</span>
-                  </div>
-                )}
-
-                {manualSyncResult && (
-                  <div className={`p-3 rounded-xl text-xs flex items-start gap-2 border ${
-                    manualSyncResult.success 
-                      ? "bg-indigo-50 border-indigo-200 text-indigo-900" 
-                      : "bg-red-50 border-red-200 text-red-800"
-                  }`}>
-                    <Check className={`h-4 w-4 shrink-0 ${manualSyncResult.success ? "text-indigo-600" : "text-red-600"}`} />
-                    <div className="space-y-0.5">
-                      <p className="font-bold">{manualSyncResult.success ? "Data úspěšně odeslána" : "Chyba při odesílání dat"}</p>
-                      <p className="opacity-95">{manualSyncResult.message}</p>
-                    </div>
-                  </div>
-                )}
-
-                <div className="bg-blue-50 border border-blue-200 text-blue-900 rounded-xl p-3.5 text-[10px] leading-relaxed space-y-1">
-                  <p className="font-bold uppercase tracking-wider text-blue-950 flex items-center gap-1">
-                    ℹ️ Proč propojit s GitHubem?
-                  </p>
-                  <p>
-                    Propojení umožňuje ukládat a synchronizovat všechny recepty přímo do vašeho vlastního repozitáře. 
-                    Recepty jsou na GitHubu ukládány jako jednotlivé JSON soubory ve složce <code className="font-mono bg-blue-100 px-1 rounded">data/recipes/</code>.
-                  </p>
-                </div>
-
-                <div className="pt-2 flex justify-between items-center border-t border-[#E8E8E1] mt-auto">
-                  <button
-                    type="button"
-                    onClick={handleManualGithubSync}
-                    disabled={isManualSyncing}
-                    className="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 disabled:bg-indigo-300 text-white rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 cursor-pointer"
-                  >
-                    {isManualSyncing ? (
-                      <>
-                        <RefreshCw className="h-3 w-3 animate-spin" />
-                        <span>Odesílám data...</span>
-                      </>
-                    ) : (
-                      <>
-                        <GitBranch className="h-3.5 w-3.5" />
-                        <span>Odeslat data na GitHub</span>
-                      </>
-                    )}
-                  </button>
-
-                  <div className="flex gap-2">
-                    <button
-                      type="button"
-                      onClick={() => handleTestGithubConnection(githubUser, githubRepo, githubBranch, githubToken)}
-                      disabled={isTestingConnection}
-                      className="px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 hover:text-slate-800 border border-slate-200 rounded-lg text-xs font-semibold transition-all cursor-pointer disabled:opacity-50"
-                    >
-                      {isTestingConnection ? "Testuji..." : "Otestovat spojení"}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleSaveGithubConfig(githubUser, githubRepo, githubBranch, githubToken)}
-                      disabled={isSavingGithubConfig}
-                      className="px-3 py-1.5 bg-[#1B4332] hover:bg-[#153528] text-white rounded-lg text-xs font-bold shadow-sm transition-all cursor-pointer disabled:opacity-50"
-                    >
-                      {isSavingGithubConfig ? "Ukládám..." : "Uložit nastavení"}
-                    </button>
-                  </div>
-                </div>
+                    setLoginError(null);
+                    if (window.location.hash === "#prihlaseni") {
+                      window.history.replaceState(null, "", window.location.pathname + window.location.search);
+                    }
+                  }}
+                  className="px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 hover:text-slate-800 rounded-xl text-sm font-semibold transition-all cursor-pointer border border-slate-200"
+                >
+                  Zavřít
+                </button>
+                <button
+                  type="submit"
+                  disabled={isLoginLoading}
+                  className="px-4 py-2 bg-[#1B4332] hover:bg-[#153528] text-white rounded-xl text-sm font-bold shadow-sm transition-all cursor-pointer disabled:bg-slate-300 disabled:text-slate-500 disabled:cursor-not-allowed flex items-center gap-1.5"
+                >
+                  {isLoginLoading ? "Ověřování..." : "Přihlásit se"}
+                </button>
               </div>
-            )}
+            </form>
           </div>
         </div>
       )}
@@ -7522,19 +7165,6 @@ ${separator}`;
                   >
                     <Download className="h-4 w-4" />
                     <span>Záloha a přenos receptů</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => setActiveAdminTab("github")}
-                    className={`w-full flex items-center gap-2.5 px-4 py-3 rounded-xl text-xs font-bold transition-all cursor-pointer text-left ${
-                      activeAdminTab === "github"
-                        ? "bg-[#1B4332] text-white shadow-xs"
-                        : "text-slate-600 hover:text-slate-900 hover:bg-slate-200/50"
-                    }`}
-                  >
-                    <GitBranch className="h-4 w-4" />
-                    <span>GitHub Synchronizace</span>
                   </button>
 
                   <button

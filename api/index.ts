@@ -83,24 +83,37 @@ function getAi() {
         apiVersion: "v1beta",
         httpOptions: {
           apiVersion: "v1beta",
-          headers: {
-            "User-Agent": "aistudio-build",
-          },
         },
       })
     : null;
 }
 
-const GEMINI_MODELS = ["gemini-4-hydrogen", "gemini-2.5-flash"];
+const GEMINI_MODELS = ["gemini-helium", "gemini-4-hydrogen", "gemini-4-neon"];
+
+function supportsThinkingLevel(modelName: string): boolean {
+  return (
+    modelName === "gemini-helium" ||
+    modelName.startsWith("gemini-4") ||
+    modelName.startsWith("gemini-3")
+  );
+}
 
 function isModelFallbackError(err: any) {
   const status = err?.status || err?.response?.status;
   const msg = (err?.message || "").toLowerCase();
   const isFatalForModel =
     status === 400 ||
+    status === 403 ||
     status === 404 ||
+    status === 500 ||
+    status === 502 ||
+    status === 503 ||
+    status === 504 ||
     msg.includes("not found") ||
-    msg.includes("not supported");
+    msg.includes("not supported") ||
+    msg.includes("permission") ||
+    msg.includes("unavailable") ||
+    msg.includes("overloaded");
   const isQuota =
     status === 429 ||
     msg.includes("429") ||
@@ -109,12 +122,15 @@ function isModelFallbackError(err: any) {
   return { isFatalForModel, isQuota };
 }
 
-async function generateContentWithRetry(ai: GoogleGenAI, config: any, retries = 2) {
+async function generateContentWithRetry(
+  ai: GoogleGenAI,
+  config: any,
+  retries = 2
+): Promise<{ response: any; modelUsed: string }> {
   let lastError: any = null;
 
   for (const modelName of GEMINI_MODELS) {
-    const isGemini3Or4 = modelName.startsWith("gemini-4") || modelName.startsWith("gemini-3");
-    const effectiveInnerConfig = isGemini3Or4
+    const effectiveInnerConfig = supportsThinkingLevel(modelName)
       ? {
           thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
           ...(config.config || {}),
@@ -123,7 +139,8 @@ async function generateContentWithRetry(ai: GoogleGenAI, config: any, retries = 
     const currentConfig = { ...config, model: modelName, config: effectiveInnerConfig };
     for (let i = 0; i < retries; i++) {
       try {
-        return await ai.models.generateContent(currentConfig);
+        const response = await ai.models.generateContent(currentConfig);
+        return { response, modelUsed: modelName };
       } catch (err: any) {
         lastError = err;
         console.error(`[Gemini] Error with model ${modelName} (attempt ${i + 1}):`, err.message);
@@ -131,7 +148,7 @@ async function generateContentWithRetry(ai: GoogleGenAI, config: any, retries = 
         const { isFatalForModel, isQuota } = isModelFallbackError(err);
         if (isFatalForModel || isQuota) {
           console.warn(
-            `[Gemini] Model ${modelName} failed with ${isQuota ? "quota" : "fatal"} error, switching to next model immediately...`
+            `[Gemini] Model ${modelName} failed with ${isQuota ? "quota" : "fallback"} error, switching to next model immediately...`
           );
           break;
         }
@@ -155,12 +172,11 @@ async function sendChatWithRetry(
   messageParts: any[],
   chatConfig: any,
   retries = 2
-) {
+): Promise<{ response: any; modelUsed: string }> {
   let lastError: any = null;
 
   for (const modelName of GEMINI_MODELS) {
-    const isGemini3Or4 = modelName.startsWith("gemini-4") || modelName.startsWith("gemini-3");
-    const effectiveConfig = isGemini3Or4
+    const effectiveConfig = supportsThinkingLevel(modelName)
       ? {
           thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
           ...chatConfig,
@@ -174,7 +190,8 @@ async function sendChatWithRetry(
           history,
           config: effectiveConfig,
         });
-        return await chat.sendMessage({ message: messageParts });
+        const response = await chat.sendMessage({ message: messageParts });
+        return { response, modelUsed: modelName };
       } catch (err: any) {
         lastError = err;
         console.error(`[Gemini Chat] Error with model ${modelName} (attempt ${i + 1}):`, err.message);
@@ -182,7 +199,7 @@ async function sendChatWithRetry(
         const { isFatalForModel, isQuota } = isModelFallbackError(err);
         if (isFatalForModel || isQuota) {
           console.warn(
-            `[Gemini Chat] Model ${modelName} failed with ${isQuota ? "quota" : "fatal"} error, switching to next model immediately...`
+            `[Gemini Chat] Model ${modelName} failed with ${isQuota ? "quota" : "fallback"} error, switching to next model immediately...`
           );
           break;
         }
@@ -254,7 +271,21 @@ function buildAttachmentParts(fileData?: string | null, fileName?: string | null
 
 function parseAiJson(text: string | undefined | null): any {
   const clean = (text || "").replace(/```(?:json)?/gi, "").replace(/```/g, "").trim();
-  return JSON.parse(clean || "{}");
+  if (!clean) return {};
+  try {
+    return JSON.parse(clean);
+  } catch {
+    const firstBrace = clean.indexOf("{");
+    const lastBrace = clean.lastIndexOf("}");
+    if (firstBrace !== -1 && lastBrace > firstBrace) {
+      try {
+        return JSON.parse(clean.slice(firstBrace, lastBrace + 1));
+      } catch {
+        // fall through to clear Czech error
+      }
+    }
+    throw new Error("AI model nevrátil platný JSON formát odpovědi. Zkuste akci prosím zopakovat.");
+  }
 }
 
 function getAuthDetails(req: express.Request) {
@@ -450,10 +481,8 @@ app.post("/api/test-diagnostics", async (req, res) => {
     timestamp: new Date().toISOString(),
     firestoreOk: false,
     firestoreMessage: "Probíhá test",
-    geminiOk: Boolean(ai),
-    geminiMessage: ai
-      ? "Gemini AI (gemini-4-hydrogen) je aktivní a nakonfigurován"
-      : "Chybí GEMINI_API_KEY na serveru (zkontrolujte proměnné prostředí)",
+    geminiOk: false,
+    geminiMessage: "Probíhá test Gemini AI...",
     recipesCount: 0
   };
   
@@ -464,6 +493,24 @@ app.post("/api/test-diagnostics", async (req, res) => {
     result.firestoreMessage = "Firestore připojeno (" + countSnapshot.size + " receptů)";
   } catch (e: any) {
     result.firestoreMessage = "Chyba Firestore: " + e.message;
+  }
+
+  if (!ai) {
+    result.geminiOk = false;
+    result.geminiMessage = "Chybí GEMINI_API_KEY na serveru (zkontrolujte proměnné prostředí).";
+  } else {
+    try {
+      const { modelUsed } = await generateContentWithRetry(
+        ai,
+        { contents: "Odpověz jedním slovem: OK" },
+        1
+      );
+      result.geminiOk = true;
+      result.geminiMessage = `Gemini AI (${modelUsed}) odpovídá správně.`;
+    } catch (e: any) {
+      result.geminiOk = false;
+      result.geminiMessage = "Chyba volání Gemini API: " + (e?.message || "Neznámá chyba");
+    }
   }
   
   res.json(result);
@@ -579,11 +626,26 @@ FORMÁT ODPOVĚDI:
       return res.status(400).json({ error: "Zadejte text zprávy nebo přiložte soubor." });
     }
 
-    // Grounded AI Chat with live Google Search
-    const response = await sendChatWithRetry(ai, history, lastParts, {
-      systemInstruction,
-      tools: [{ googleSearch: {} }],
-    });
+    // Grounded AI Chat with live Google Search (with graceful fallback without search tool)
+    let response: any;
+    let modelUsed = GEMINI_MODELS[0];
+    let usedSearchFallback = false;
+    try {
+      const chatRes = await sendChatWithRetry(ai, history, lastParts, {
+        systemInstruction,
+        tools: [{ googleSearch: {} }],
+      });
+      response = chatRes.response;
+      modelUsed = chatRes.modelUsed;
+    } catch (searchErr: any) {
+      console.warn("[Recipe Chat] Google Search grounding failed, retrying without tools:", searchErr?.message);
+      usedSearchFallback = true;
+      const fallbackRes = await sendChatWithRetry(ai, history, lastParts, {
+        systemInstruction,
+      });
+      response = fallbackRes.response;
+      modelUsed = fallbackRes.modelUsed;
+    }
 
     const rawReply = response.text || "";
     const groundingMeta = response.candidates?.[0]?.groundingMetadata;
@@ -612,7 +674,7 @@ FORMÁT ODPOVĚDI:
 
     if (!extractedRecipe && looksLikeRecipeProposal && cleanReply.length > 120) {
       try {
-        const extractRes = await generateContentWithRetry(ai, {
+        const { response: extractRes } = await generateContentWithRetry(ai, {
           contents: `Uživatel napsal: "${lastMessage.text || "(příloha)"}"\n\nOdpověď kuchařského asistenta:\n${cleanReply}${draftContext}\n\nPokud odpověď asistenta obsahuje návrh nebo úpravu konkrétního receptu, extrahuj jej do JSON podle zadaného schématu (včetně 5 pilířů, časů u všech kroků a bez váhových údajů v instructions). Pokud jde jen o obecnou konverzaci bez návrhu receptu, nastav hasRecipeProposal na false.`,
           config: {
             systemInstruction: `Extrahuj strukturovaný recept do JSON podle pravidel AI Kuchařky.\n${FIVE_PILLARS_INSTRUCTIONS}`,
@@ -657,11 +719,16 @@ FORMÁT ODPOVĚDI:
         ? normalizeRecipePayload(extractedRecipe, currentDraftRecipe?.id)
         : null;
 
+    const finalReply = usedSearchFallback
+      ? `${cleanReply || "Připravil jsem pro vás návrh receptu podle pěti pilířů."}\n\nℹ️ Poznámka: Vyhledávání na internetu (Google Search) bylo dočasně nedostupné, odpověď byla sestavena bez živých webových zdrojů.`
+      : cleanReply || "Připravil jsem pro vás návrh receptu na základě receptů z internetu a pěti pilířů.";
+
     return res.json({
-      reply: cleanReply || "Připravil jsem pro vás návrh receptu na základě receptů z internetu a pěti pilířů.",
+      reply: finalReply,
       recipe: normalizedRecipe,
       sources,
       searchQueries,
+      modelUsed,
     });
   } catch (err: any) {
     console.error("[Recipe Chat Error]:", err);
@@ -714,7 +781,7 @@ STRUKTURA JSON:
       return res.status(400).json({ error: "Zadejte text nebo vložte soubor (obrázek, textový soubor, PDF)." });
     }
     
-    const response = await generateContentWithRetry(ai, {
+    const { response } = await generateContentWithRetry(ai, {
       contents: contents,
       config: {
         systemInstruction,
@@ -749,7 +816,7 @@ app.post("/api/edit-recipe", async (req, res) => {
 ${FIVE_PILLARS_INSTRUCTIONS}`;
     const prompt = `\nPŮVODNÍ RECEPT:\n${JSON.stringify(recipeToEdit, null, 2)}\n\nZADÁNÍ ÚPRAVY:\n${promptText}`;
     
-    const response = await generateContentWithRetry(ai, {
+    const { response, modelUsed } = await generateContentWithRetry(ai, {
       contents: prompt,
       config: {
         systemInstruction,
@@ -760,7 +827,7 @@ ${FIVE_PILLARS_INSTRUCTIONS}`;
     const edited = normalizeRecipePayload(parseAiJson(response.text), recipeToEdit.id);
     edited.title = edited.title || recipeToEdit.title;
     edited.createdAt = recipeToEdit.createdAt || edited.createdAt;
-    return res.json({ recipe: edited, logs: ["Recept upraven pomocí Gemini AI"] });
+    return res.json({ recipe: edited, logs: [`Recept upraven pomocí Gemini AI (${modelUsed})`] });
   } catch (err: any) {
     res.status(500).json({ error: err.message });
   }
@@ -779,7 +846,7 @@ app.post("/api/audit-recipe", async (req, res) => {
 ${FIVE_PILLARS_INSTRUCTIONS}`;
     const prompt = `Prozkoumej tento recept a spusť kompletní simulaci vaření. Aplikuj veškeré potřebné úpravy do pole 'modifiedRecipe'.\n${JSON.stringify(recipe, null, 2)}`;
     
-    const response = await generateContentWithRetry(ai, {
+    const { response } = await generateContentWithRetry(ai, {
       contents: prompt,
       config: {
         systemInstruction,
@@ -828,7 +895,7 @@ app.post("/api/calculate-nutrition", async (req, res) => {
     
     const prompt = `Jsi nutriční specialista. Spočítej nutriční hodnoty na 100g hotového pokrmu.\nRecept: ${recipe.title}\nSuroviny:\n${recipe.ingredients.join('\n')}\nPostup:\n${recipe.instructions.join('\n')}\nVrať POUZE JSON objekt (calories, proteins, carbohydrates, sugars, fats, saturatedFats, fiber, salt).`;
     
-    const response = await generateContentWithRetry(ai, {
+    const { response } = await generateContentWithRetry(ai, {
       contents: prompt,
       config: { responseMimeType: "application/json" }
     });
