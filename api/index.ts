@@ -3,7 +3,9 @@ import path from "path";
 import fs from "fs";
 import { GoogleGenAI, Type, ThinkingLevel } from "@google/genai";
 import { initializeApp } from "firebase/app";
-import { getFirestore, collection, getDocs, setDoc, doc, deleteDoc, deleteField } from "firebase/firestore/lite";
+import { getFirestore, collection, getDocs, getDoc, setDoc, doc, deleteDoc, deleteField } from "firebase/firestore/lite";
+
+const SHOPPING_CART_DOC_ID = "__shopping_cart__";
 import dotenv from "dotenv";
 
 dotenv.config();
@@ -368,7 +370,9 @@ app.get(["/api", "/api/recipes", "/recipes"], async (req, res) => {
       "Expires": "0"
     });
     const recipesSnapshot = await getDocs(collection(db, "recipes"));
-    let recipes = recipesSnapshot.docs.map(doc => doc.data());
+    let recipes = recipesSnapshot.docs
+      .filter(d => d.id !== SHOPPING_CART_DOC_ID)
+      .map(d => d.data());
     
     if (recipes.length === 0) {
       console.log("[Recipes DB] Firestore is empty, seeding from local data...");
@@ -460,7 +464,7 @@ app.post(["/api", "/api/recipes", "/recipes"], async (req, res) => {
     const recipesSnapshot = await getDocs(collection(db, "recipes"));
     const existingIds = recipesSnapshot.docs.map(doc => doc.id);
     for (const id of existingIds) {
-      if (!activeIds.has(id)) await deleteDoc(doc(db, "recipes", id));
+      if (!activeIds.has(id) && id !== SHOPPING_CART_DOC_ID) await deleteDoc(doc(db, "recipes", id));
     }
     return res.json({ success: true, count: recipesList.length });
   } catch (err: any) {
@@ -481,6 +485,65 @@ app.delete(["/api/recipes/:id", "/recipes/:id"], async (req, res) => {
     return res.json({ success: true, deletedId: recipeId });
   } catch (err: any) {
     return res.status(500).json({ error: err.message });
+  }
+});
+
+app.get("/api/cart", async (req, res) => {
+  try {
+    if (!isAuthorized(req)) {
+      return res.status(401).json({ error: "Přístup odepřen. Vyžadováno administrátorské přihlášení." });
+    }
+    res.set({
+      "Cache-Control": "no-store, no-cache, must-revalidate, proxy-revalidate",
+      "Pragma": "no-cache",
+      "Expires": "0",
+    });
+    const cartSnap = await getDoc(doc(db, "recipes", SHOPPING_CART_DOC_ID));
+    const data = cartSnap.exists() ? cartSnap.data() : null;
+    const items = Array.isArray(data?.items)
+      ? data.items
+          .filter((item: any) => item && typeof item.name === "string" && item.name.trim())
+          .map((item: any, idx: number) => ({
+            id: typeof item.id === "string" && item.id ? item.id : `item-${idx}-${Date.now()}`,
+            name: item.name.trim(),
+            checked: Boolean(item.checked),
+          }))
+      : [];
+    return res.json({ items, updatedAt: data?.updatedAt || null });
+  } catch (err: any) {
+    console.error("[Shopping Cart] Error loading cart:", err);
+    return res.status(500).json({ error: err.message || "Chyba při načítání nákupního košíku." });
+  }
+});
+
+app.post("/api/cart", async (req, res) => {
+  try {
+    if (!isAuthorized(req)) {
+      return res.status(401).json({ error: "Přístup odepřen. Vyžadováno administrátorské přihlášení." });
+    }
+    const rawItems = req.body?.items;
+    if (!Array.isArray(rawItems)) {
+      return res.status(400).json({ error: "Chybí seznam položek nákupního košíku." });
+    }
+    const cleanItems = rawItems
+      .filter((item: any) => item && typeof item.name === "string" && item.name.trim())
+      .map((item: any, idx: number) => ({
+        id: typeof item.id === "string" && item.id ? item.id : `item-${idx}-${Date.now()}`,
+        name: item.name.trim(),
+        checked: Boolean(item.checked),
+      }));
+    const updatedAt = new Date().toISOString();
+    const t0 = Date.now();
+    await setDoc(doc(db, "recipes", SHOPPING_CART_DOC_ID), {
+      isSystemCart: true,
+      items: cleanItems,
+      updatedAt,
+    });
+    console.log(`[Shopping Cart] Saved ${cleanItems.length} items in ${Date.now() - t0}ms`);
+    return res.json({ success: true, items: cleanItems, updatedAt });
+  } catch (err: any) {
+    console.error("[Shopping Cart] Error saving cart:", err);
+    return res.status(500).json({ error: err.message || "Chyba při ukládání nákupního košíku." });
   }
 });
 
@@ -517,9 +580,10 @@ app.post("/api/test-diagnostics", async (req, res) => {
   
   try {
     const countSnapshot = await getDocs(collection(db, "recipes"));
-    result.recipesCount = countSnapshot.size;
+    const recipesOnlyCount = countSnapshot.docs.filter(d => d.id !== SHOPPING_CART_DOC_ID).length;
+    result.recipesCount = recipesOnlyCount;
     result.firestoreOk = true;
-    result.firestoreMessage = "Firestore připojeno (" + countSnapshot.size + " receptů)";
+    result.firestoreMessage = "Firestore připojeno (" + recipesOnlyCount + " receptů)";
   } catch (e: any) {
     result.firestoreMessage = "Chyba Firestore: " + e.message;
   }

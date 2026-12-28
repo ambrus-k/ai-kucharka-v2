@@ -596,7 +596,7 @@ export default function App() {
   const [editingIngredientIndex, setEditingIngredientIndex] = useState<number | null>(null);
   const [editingValue, setEditingValue] = useState<string>("");
 
-  // Shopping Cart states
+  // Shopping Cart states (Firestore-synced for admin, localStorage for visitors/offline)
   const [cartItems, setCartItems] = useState<{ id: string; name: string; checked: boolean }[]>(() => {
     try {
       const saved = localStorage.getItem("ai_kucharka_cart");
@@ -605,19 +605,87 @@ export default function App() {
       return [];
     }
   });
+  const cartItemsRef = useRef<{ id: string; name: string; checked: boolean }[]>(cartItems);
   const [isCartOpen, setIsCartOpen] = useState<boolean>(false);
   const [customCartItem, setCustomCartItem] = useState<string>("");
   const [confirmClearCart, setConfirmClearCart] = useState<boolean>(false);
+  const [cartSyncStatus, setCartSyncStatus] = useState<"idle" | "loading" | "saving" | "synced" | "error">("idle");
+  const [cartSyncedAt, setCartSyncedAt] = useState<string | null>(null);
+
+  useEffect(() => {
+    cartItemsRef.current = cartItems;
+    localStorage.setItem("ai_kucharka_cart", JSON.stringify(cartItems));
+  }, [cartItems]);
+
+  const loadCartFromServer = async (passwordOverride?: string) => {
+    const pwd = passwordOverride ?? adminPassword;
+    if (!pwd) return;
+    setCartSyncStatus("loading");
+    try {
+      const res = await fetch(`/api/cart?_t=${Date.now()}`, {
+        headers: { "x-admin-password": pwd },
+        cache: "no-store",
+      });
+      if (!res.ok) {
+        setCartSyncStatus("error");
+        return;
+      }
+      const data = await res.json();
+      if (Array.isArray(data?.items)) {
+        cartItemsRef.current = data.items;
+        setCartItems(data.items);
+        setCartSyncedAt(data.updatedAt || new Date().toISOString());
+        setCartSyncStatus("synced");
+      }
+    } catch {
+      setCartSyncStatus("error");
+    }
+  };
+
+  const updateCartItems = async (
+    updater:
+      | { id: string; name: string; checked: boolean }[]
+      | ((prev: { id: string; name: string; checked: boolean }[]) => { id: string; name: string; checked: boolean }[])
+  ) => {
+    const nextItems = typeof updater === "function" ? updater(cartItemsRef.current) : updater;
+    cartItemsRef.current = nextItems;
+    setCartItems(nextItems);
+    localStorage.setItem("ai_kucharka_cart", JSON.stringify(nextItems));
+
+    if (!isAdmin || !adminPassword) return;
+
+    setCartSyncStatus("saving");
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 15000);
+    try {
+      const res = await fetch("/api/cart", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "x-admin-password": adminPassword,
+        },
+        body: JSON.stringify({ items: nextItems, adminPassword }),
+        signal: controller.signal,
+      });
+      if (!res.ok) {
+        setCartSyncStatus("error");
+        return;
+      }
+      const data = await res.json().catch(() => ({}));
+      setCartSyncedAt(data?.updatedAt || new Date().toISOString());
+      setCartSyncStatus("synced");
+    } catch {
+      setCartSyncStatus("error");
+    } finally {
+      clearTimeout(timeoutId);
+    }
+  };
 
   useEffect(() => {
     if (!isCartOpen) {
       setConfirmClearCart(false);
     }
   }, [isCartOpen]);
-
-  useEffect(() => {
-    localStorage.setItem("ai_kucharka_cart", JSON.stringify(cartItems));
-  }, [cartItems]);
 
   const handleAddRecipeToCart = () => {
     if (!selectedRecipe) return;
@@ -635,91 +703,13 @@ export default function App() {
       checked: false
     }));
 
-    setCartItems(prev => {
+    updateCartItems(prev => {
       const existingNames = new Set(prev.map(item => item.name));
       const filteredNew = newItems.filter(item => !existingNames.has(item.name));
       return [...prev, ...filteredNew];
     });
     
-    setIsCartOpen(true);
-  };
-
-  const handleExportCartToGoogleKeep = async () => {
-    if (cartItems.length === 0) return;
-
-    const unchecked = cartItems.filter(item => !item.checked);
-    const itemsToExport = unchecked.length > 0 ? unchecked : cartItems;
-    const listText = itemsToExport.map(item => item.name.trim()).filter(Boolean).join("\n");
-    const title = selectedRecipe
-      ? `Nákupní seznam – ${selectedRecipe.title}`
-      : "Nákupní seznam – AI Kuchařka";
-
-    const isAndroid = /Android/i.test(navigator.userAgent || "");
-    const isIOS = /iPhone|iPad|iPod/i.test(navigator.userAgent || "");
-
-    if (isAndroid) {
-      const intentUrl = `intent:#Intent;action=android.intent.action.SEND;type=text/plain;package=com.google.android.keep;S.android.intent.extra.SUBJECT=${encodeURIComponent(title)};S.android.intent.extra.TEXT=${encodeURIComponent(listText)};S.browser_fallback_url=https%3A%2F%2Fkeep.google.com;end`;
-      const link = document.createElement("a");
-      link.href = intentUrl;
-      link.rel = "noopener noreferrer";
-      document.body.appendChild(link);
-      link.click();
-      document.body.removeChild(link);
-      return;
-    }
-
-    if (isIOS && typeof navigator !== "undefined" && typeof navigator.share === "function") {
-      try {
-        await navigator.share({ title, text: listText });
-        return;
-      } catch (err: any) {
-        if (err?.name === "AbortError") {
-          return;
-        }
-        // Fall through to clipboard + Keep web URL if share fails
-      }
-    }
-
-    let copied = false;
-    try {
-      if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
-        await navigator.clipboard.writeText(listText);
-        copied = true;
-      }
-    } catch {
-      copied = false;
-    }
-
-    if (!copied) {
-      const textarea = document.createElement("textarea");
-      textarea.value = listText;
-      textarea.style.position = "fixed";
-      textarea.style.opacity = "0";
-      document.body.appendChild(textarea);
-      textarea.focus();
-      textarea.select();
-      try {
-        copied = document.execCommand("copy");
-      } catch {
-        copied = false;
-      }
-      document.body.removeChild(textarea);
-    }
-
-    window.open("https://keep.google.com/", "_blank", "noopener,noreferrer");
-
-    const toastId = Date.now().toString();
-    setToast({
-      id: toastId,
-      title: copied ? "Seznam zkopírován pro Google Keep" : "Otevírám Google Keep",
-      message: copied
-        ? `V Google Keep klikněte na Nový seznam a stiskněte Ctrl+V (${itemsToExport.length} položek).`
-        : "Nepodařilo se zkopírovat automaticky — použijte prosím tlačítko Kopírovat seznam.",
-      type: copied ? "success" : "warn",
-    });
-    setTimeout(() => {
-      setToast(prev => (prev && prev.id === toastId ? null : prev));
-    }, 7000);
+    navigateToCartModal();
   };
 
   // Automatically reset the recipe scale factor back to 1 when switching to another recipe as requested
@@ -752,6 +742,21 @@ export default function App() {
   // States for hidden admin mode
   const [isAdmin, setIsAdmin] = useState(false);
   const [adminPassword, setAdminPassword] = useState("");
+
+  useEffect(() => {
+    if (isAdmin && adminPassword) {
+      loadCartFromServer(adminPassword);
+    } else {
+      setCartSyncStatus("idle");
+      setCartSyncedAt(null);
+    }
+  }, [isAdmin, adminPassword]);
+
+  useEffect(() => {
+    if (isCartOpen && isAdmin && adminPassword) {
+      loadCartFromServer(adminPassword);
+    }
+  }, [isCartOpen]);
   const [showAdminSettingsModal, setShowAdminSettingsModal] = useState(false);
   const [activeAdminTab, setActiveAdminTab] = useState<"backup" | "diagnostics" | "categories">("backup");
 
@@ -7169,201 +7174,311 @@ ${separator}`;
         </div>
       )}
 
-      {/* NÁKUPNÍ KOŠÍK MODAL */}
-      {isCartOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs no-print animate-fade-in">
-          <div className="bg-[#FDFCF7] border border-[#E8E8E1] rounded-2xl shadow-xl w-full max-w-lg max-h-[85vh] overflow-hidden flex flex-col">
-            {/* Header */}
-            <div className="bg-[#1B4332] p-5 text-white flex items-center justify-between shrink-0">
-              <div className="flex items-center gap-2">
-                <ShoppingBag className="h-5 w-5 text-[#52B788]" />
-                <h3 className="font-serif italic font-bold text-lg tracking-tight">
-                  Váš nákupní košík
-                </h3>
-              </div>
-              <button
-                type="button"
-                onClick={handleGoBack}
-                className="text-white/80 hover:text-white hover:bg-white/10 p-1.5 rounded-lg transition-all cursor-pointer"
-              >
-                <X className="h-5 w-5" />
-              </button>
-            </div>
+      {/* NÁKUPNÍ KOŠÍK — FULL-PAGE VIEW */}
+      {isCartOpen && (() => {
+        const uncheckedItems = cartItems.filter(item => !item.checked);
+        const checkedItems = cartItems.filter(item => item.checked);
 
-            {/* Quick Actions (Add current recipe ingredients) */}
-            {selectedRecipe && (
-              <div className="p-4 bg-emerald-50 border-b border-[#E8E8E1] flex items-center justify-between gap-3 shrink-0">
-                <div className="text-xs text-[#1B4332] font-semibold truncate max-w-[65%]">
-                  Otevřený recept: <span className="font-serif italic">{selectedRecipe.title}</span>
+        return (
+          <div className="fixed inset-0 z-50 bg-[#FDFBF7] flex flex-col no-print animate-fade-in">
+            {/* Sticky Full-Width Header */}
+            <header className="bg-[#1B4332] text-white shadow-sm shrink-0">
+              <div className="max-w-3xl mx-auto w-full px-3 sm:px-6 py-3 flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsCartOpen(false);
+                      if (window.location.hash === "#kosik") {
+                        window.history.replaceState(null, "", window.location.pathname + window.location.search);
+                      }
+                    }}
+                    className="flex items-center gap-1 bg-white/10 hover:bg-white/20 text-white font-bold text-xs px-2.5 py-1.5 rounded-lg transition-all cursor-pointer shrink-0"
+                    title="Zpět do kuchařky"
+                  >
+                    <ChevronLeft className="h-4 w-4" />
+                    <span>Zpět</span>
+                  </button>
+                  <div className="flex items-center gap-2 min-w-0">
+                    <ShoppingBag className="h-4.5 w-4.5 text-[#52B788] shrink-0" />
+                    <h2 className="font-serif italic font-bold text-base sm:text-lg tracking-tight truncate">
+                      Nákupní košík
+                    </h2>
+                    {cartItems.length > 0 && (
+                      <span className="text-[11px] font-mono bg-white/15 px-2 py-0.5 rounded-full whitespace-nowrap shrink-0">
+                        {uncheckedItems.length}/{cartItems.length}
+                      </span>
+                    )}
+                  </div>
                 </div>
-                <button
-                  type="button"
-                  onClick={handleAddRecipeToCart}
-                  className="bg-[#2D6A4F] hover:bg-[#1B4332] text-white text-xs font-bold py-1.5 px-3 rounded-lg transition-all cursor-pointer shadow-xs whitespace-nowrap flex items-center gap-1"
-                >
-                  <Plus className="h-3 w-3" />
-                  <span>Vložit vše</span>
-                </button>
+
+                {isAdmin && (
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <span
+                      className={`text-[10px] font-bold px-2 py-1 rounded-full whitespace-nowrap hidden sm:inline-flex items-center gap-1 ${
+                        cartSyncStatus === "saving" || cartSyncStatus === "loading"
+                          ? "bg-amber-400/20 text-amber-200"
+                          : cartSyncStatus === "error"
+                          ? "bg-red-500/30 text-red-100"
+                          : "bg-emerald-400/20 text-emerald-100"
+                      }`}
+                    >
+                      {cartSyncStatus === "saving"
+                        ? "Ukládám..."
+                        : cartSyncStatus === "loading"
+                        ? "Načítám..."
+                        : cartSyncStatus === "error"
+                        ? "Chyba sync"
+                        : "Synchronizováno"}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => loadCartFromServer()}
+                      disabled={cartSyncStatus === "loading" || cartSyncStatus === "saving"}
+                      className="p-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-white transition-all cursor-pointer disabled:opacity-50"
+                      title={
+                        cartSyncedAt
+                          ? `Obnovit ze serveru (naposledy ${formatCzechDateTime(cartSyncedAt)})`
+                          : "Obnovit nákupní košík ze serveru"
+                      }
+                    >
+                      <RefreshCw className={`h-4 w-4 ${cartSyncStatus === "loading" ? "animate-spin" : ""}`} />
+                    </button>
+                  </div>
+                )}
+              </div>
+            </header>
+
+            {/* Quick Bar: Add current recipe ingredients */}
+            {selectedRecipe && (
+              <div className="bg-emerald-50 border-b border-[#DCE5DE] shrink-0">
+                <div className="max-w-3xl mx-auto w-full px-3 sm:px-6 py-2.5 flex items-center justify-between gap-3">
+                  <div className="text-xs text-[#1B4332] font-semibold truncate">
+                    Recept: <span className="font-serif italic">{selectedRecipe.title}</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleAddRecipeToCart}
+                    className="bg-[#2D6A4F] hover:bg-[#1B4332] text-white text-xs font-bold py-1.5 px-3 rounded-lg transition-all cursor-pointer shadow-2xs whitespace-nowrap flex items-center gap-1 shrink-0"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                    <span>Vložit vše</span>
+                  </button>
+                </div>
               </div>
             )}
 
-            {/* Content list */}
-            <div className="flex-1 overflow-y-auto p-5 space-y-4">
-              {cartItems.length === 0 ? (
-                <div className="text-center py-10 space-y-3">
-                  <div className="mx-auto w-12 h-12 rounded-full bg-slate-100 flex items-center justify-center text-slate-400">
-                    <ShoppingBag className="w-6 h-6" />
+            {/* Full-Height Scrollable Checklist */}
+            <div className="flex-1 overflow-y-auto">
+              <div className="max-w-3xl mx-auto w-full px-3 sm:px-6 py-3 sm:py-5 space-y-4">
+                {cartItems.length === 0 ? (
+                  <div className="text-center py-16 space-y-3">
+                    <div className="mx-auto w-14 h-14 rounded-full bg-[#F0F4F1] flex items-center justify-center text-[#2D6A4F]">
+                      <ShoppingBag className="w-7 h-7" />
+                    </div>
+                    <div className="space-y-1">
+                      <p className="text-base font-bold text-[#1B4332]">Košík je prázdný</p>
+                      <p className="text-xs text-slate-500 max-w-xs mx-auto leading-relaxed">
+                        Přidejte suroviny přímo z detailu kteréhokoli receptu nebo si napište vlastní položky níže.
+                      </p>
+                      {!isAdmin && (
+                        <p className="text-[11px] text-amber-800 pt-2">
+                          Pro synchronizaci košíku mezi mobilem a počítačem se přihlaste jako administrátor.
+                        </p>
+                      )}
+                    </div>
                   </div>
-                  <div className="space-y-1">
-                    <p className="text-sm font-bold text-slate-700">Košík je prázdný</p>
-                    <p className="text-xs text-slate-500 max-w-xs mx-auto leading-relaxed">
-                      Přidejte suroviny přímo z detailu kteréhokoli receptu nebo si napište vlastní položky níže.
-                    </p>
-                  </div>
-                </div>
-              ) : (
-                <div className="space-y-2">
-                  <div className="flex items-center justify-between text-[10px] uppercase font-bold tracking-wider text-slate-400 border-b border-slate-100 pb-1.5">
-                    <span>Položka</span>
-                    <span>Stav</span>
-                  </div>
-                  <div className="space-y-1.5">
-                    {cartItems.map((item) => (
-                      <div
-                        key={item.id}
-                        className={`flex items-center justify-between p-3 rounded-xl border transition-all ${
-                          item.checked
-                            ? "bg-slate-50/50 border-slate-100 opacity-60 line-through text-slate-400"
-                            : "bg-white border-[#E8E8E1] hover:border-emerald-200/60 shadow-2xs"
-                        }`}
-                      >
-                        <div className="flex items-center gap-2.5 flex-1 min-w-0">
-                          <input
-                            type="checkbox"
-                            checked={item.checked}
-                            onChange={() => {
-                              setCartItems(prev =>
+                ) : (
+                  <>
+                    {uncheckedItems.length > 0 && (
+                      <div className="space-y-1.5">
+                        {uncheckedItems.map((item) => (
+                          <div
+                            key={item.id}
+                            onClick={() => {
+                              updateCartItems(prev =>
                                 prev.map(c => (c.id === item.id ? { ...c, checked: !c.checked } : c))
                               );
                             }}
-                            className="h-4.5 w-4.5 rounded-md border-[#E8E8E1] text-emerald-600 focus:ring-emerald-500 cursor-pointer"
-                          />
-                          <span className="text-sm font-medium leading-normal break-words pr-2">
-                            {item.name}
-                          </span>
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setCartItems(prev => prev.filter(c => c.id !== item.id));
-                          }}
-                          className="text-xs text-slate-400 hover:text-red-500 font-bold p-1 rounded-lg hover:bg-red-50/80 transition-all cursor-pointer shrink-0"
-                          title="Odebrat z košíku"
-                        >
-                          <Trash2 className="h-4 w-4" />
-                        </button>
+                            className="flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl bg-white border border-[#E8E8E1] hover:border-emerald-300 shadow-2xs transition-all cursor-pointer select-none"
+                          >
+                            <div className="flex items-center gap-3 flex-1 min-w-0">
+                              <input
+                                type="checkbox"
+                                checked={item.checked}
+                                onChange={() => {}}
+                                className="h-5 w-5 rounded-md border-[#E8E8E1] text-emerald-600 focus:ring-emerald-500 cursor-pointer shrink-0 pointer-events-none"
+                              />
+                              <span className="text-sm font-medium text-[#2C2C2C] leading-snug break-words">
+                                {item.name}
+                              </span>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                updateCartItems(prev => prev.filter(c => c.id !== item.id));
+                              }}
+                              className="text-slate-400 hover:text-red-500 p-1.5 rounded-lg hover:bg-red-50 transition-all cursor-pointer shrink-0"
+                              title="Odebrat z košíku"
+                            >
+                              <Trash2 className="h-4 w-4" />
+                            </button>
+                          </div>
+                        ))}
                       </div>
-                    ))}
-                  </div>
-                </div>
-              )}
+                    )}
+
+                    {checkedItems.length > 0 && (
+                      <div className="space-y-1.5 pt-2">
+                        <div className="flex items-center justify-between text-[11px] uppercase font-bold tracking-wider text-slate-400 px-1">
+                          <span>Koupeno ({checkedItems.length})</span>
+                          <button
+                            type="button"
+                            onClick={() => updateCartItems(prev => prev.filter(c => !c.checked))}
+                            className="text-red-600 hover:underline normal-case font-semibold cursor-pointer"
+                          >
+                            Odebrat koupené
+                          </button>
+                        </div>
+                        {checkedItems.map((item) => (
+                          <div
+                            key={item.id}
+                            onClick={() => {
+                              updateCartItems(prev =>
+                                prev.map(c => (c.id === item.id ? { ...c, checked: !c.checked } : c))
+                              );
+                            }}
+                            className="flex items-center justify-between gap-2 px-3.5 py-2 rounded-xl bg-slate-50/80 border border-slate-200/70 opacity-65 line-through text-slate-500 transition-all cursor-pointer select-none"
+                          >
+                            <div className="flex items-center gap-3 flex-1 min-w-0">
+                              <input
+                                type="checkbox"
+                                checked={item.checked}
+                                onChange={() => {}}
+                                className="h-5 w-5 rounded-md border-slate-300 text-emerald-600 focus:ring-emerald-500 cursor-pointer shrink-0 pointer-events-none"
+                              />
+                              <span className="text-sm font-medium leading-snug break-words">
+                                {item.name}
+                              </span>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                updateCartItems(prev => prev.filter(c => c.id !== item.id));
+                              }}
+                              className="text-slate-400 hover:text-red-500 p-1.5 rounded-lg hover:bg-red-50 transition-all cursor-pointer shrink-0"
+                              title="Odebrat z košíku"
+                            >
+                              <Trash2 className="h-4 w-4" />
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </>
+                )}
+              </div>
             </div>
 
-            {/* Add Custom Item Form */}
-            <div className="p-4 border-t border-[#E8E8E1] bg-[#F4F3EA] space-y-3 shrink-0">
-              <form
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  if (!customCartItem.trim()) return;
-                  const newItem = {
-                    id: `custom-${Date.now()}`,
-                    name: customCartItem.trim(),
-                    checked: false
-                  };
-                  setCartItems(prev => [...prev, newItem]);
-                  setCustomCartItem("");
-                }}
-                className="flex gap-2"
-              >
-                <input
-                  type="text"
-                  placeholder="Přidat vlastní položku (např. 2ks vajec)..."
-                  value={customCartItem}
-                  onChange={(e) => setCustomCartItem(e.target.value)}
-                  className="flex-1 text-xs px-3 py-2 border border-[#E8E8E1] bg-white rounded-lg focus:outline-hidden focus:ring-1 focus:ring-[#1B4332] focus:border-[#1B4332] text-[#2C2C2C] placeholder-[#9A9A8C]"
-                />
-                <button
-                  type="submit"
-                  className="bg-[#2D6A4F] hover:bg-[#1B4332] text-white font-bold py-1.5 px-4 rounded-lg text-xs cursor-pointer transition-all shrink-0 shadow-2xs"
+            {/* Sticky Bottom Input & Action Bar */}
+            <div className="border-t border-[#E8E8E1] bg-[#F4F3EA] shrink-0">
+              <div className="max-w-3xl mx-auto w-full px-3 sm:px-6 py-3 space-y-2.5">
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    if (!customCartItem.trim()) return;
+                    const newItem = {
+                      id: `custom-${Date.now()}`,
+                      name: customCartItem.trim(),
+                      checked: false
+                    };
+                    updateCartItems(prev => [...prev, newItem]);
+                    setCustomCartItem("");
+                  }}
+                  className="flex gap-2"
                 >
-                  Přidat
-                </button>
-              </form>
+                  <input
+                    type="text"
+                    placeholder="Přidat vlastní položku (např. 2ks vajec)..."
+                    value={customCartItem}
+                    onChange={(e) => setCustomCartItem(e.target.value)}
+                    className="flex-1 text-sm px-3.5 py-2 border border-[#E8E8E1] bg-white rounded-xl focus:outline-hidden focus:ring-2 focus:ring-[#1B4332]/25 focus:border-[#1B4332] text-[#2C2C2C] placeholder-[#9A9A8C]"
+                  />
+                  <button
+                    type="submit"
+                    className="bg-[#2D6A4F] hover:bg-[#1B4332] text-white font-bold py-2 px-4 rounded-xl text-xs sm:text-sm cursor-pointer transition-all shrink-0 shadow-2xs"
+                  >
+                    Přidat
+                  </button>
+                </form>
 
-              {cartItems.length > 0 && (
-                <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-xs">
-                  <div className="flex flex-wrap items-center gap-3">
-                    <button
-                      type="button"
-                      onClick={handleExportCartToGoogleKeep}
-                      className="bg-amber-500 hover:bg-amber-600 text-white font-bold px-3 py-1.5 rounded-lg flex items-center gap-1.5 shadow-2xs cursor-pointer transition-all"
-                      title="Na mobilu otevře sdílení do Google Keep; na počítači zkopíruje seznam do schránky a otevře Google Keep."
-                    >
-                      <Share className="h-3.5 w-3.5 shrink-0" />
-                      <span>Do Google Keep</span>
-                    </button>
+                {cartItems.length > 0 && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                     <button
                       type="button"
                       onClick={() => {
                         const text = cartItems
                           .map(i => `${i.checked ? "[x]" : "[ ]"} ${i.name}`)
                           .join("\n");
-                        navigator.clipboard.writeText(text);
-                        alert("Nákupní lístek byl zkopírován do schránky!");
+                        navigator.clipboard.writeText(text).then(() => {
+                          const toastId = Date.now().toString();
+                          setToast({
+                            id: toastId,
+                            title: "Seznam zkopírován",
+                            message: "Nákupní seznam byl zkopírován do schránky.",
+                            type: "success",
+                          });
+                          setTimeout(() => {
+                            setToast(prev => (prev && prev.id === toastId ? null : prev));
+                          }, 3000);
+                        }).catch(() => {});
                       }}
                       className="text-[#1B4332] hover:underline font-bold flex items-center gap-1 cursor-pointer"
                     >
-                      <Copy className="h-3 w-3" />
+                      <Copy className="h-3.5 w-3.5" />
                       <span>Kopírovat seznam</span>
                     </button>
+
+                    {confirmClearCart ? (
+                      <div className="flex items-center gap-2 bg-red-50 text-red-700 p-1 px-2.5 rounded-lg border border-red-200 animate-fade-in select-none">
+                        <span className="font-semibold text-[11px]">Vymazat košík?</span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            updateCartItems([]);
+                            setConfirmClearCart(false);
+                          }}
+                          className="bg-red-600 hover:bg-red-700 text-white font-bold px-2.5 py-0.5 rounded text-[11px] transition-all cursor-pointer"
+                        >
+                          Ano
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmClearCart(false)}
+                          className="bg-slate-200 hover:bg-slate-300 text-slate-700 font-bold px-2.5 py-0.5 rounded text-[11px] transition-all cursor-pointer"
+                        >
+                          Ne
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => setConfirmClearCart(true)}
+                        className="text-red-700 hover:underline font-bold flex items-center gap-1 cursor-pointer"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                        <span>Vymazat vše</span>
+                      </button>
+                    )}
                   </div>
-                  {confirmClearCart ? (
-                    <div className="flex items-center gap-2 bg-red-50 text-red-700 p-1 px-2 rounded-lg border border-red-100 animate-fade-in select-none">
-                      <span className="font-semibold text-[10px]">Vymazat košík?</span>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setCartItems([]);
-                          setConfirmClearCart(false);
-                        }}
-                        className="bg-red-600 hover:bg-red-700 text-white font-bold px-2 py-0.5 rounded text-[10px] transition-all cursor-pointer"
-                      >
-                        Ano
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setConfirmClearCart(false)}
-                        className="bg-slate-200 hover:bg-slate-300 text-slate-700 font-bold px-2 py-0.5 rounded text-[10px] transition-all cursor-pointer"
-                      >
-                        Ne
-                      </button>
-                    </div>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={() => setConfirmClearCart(true)}
-                      className="text-red-700 hover:underline font-bold flex items-center gap-1 cursor-pointer"
-                    >
-                      <Trash2 className="h-3 w-3" />
-                      <span>Vymazat vše</span>
-                    </button>
-                  )}
-                </div>
-              )}
+                )}
+              </div>
             </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       {/* ADMINISTRACE KUCHAŘKY & NASTAVENÍ MODAL */}
       {showAdminSettingsModal && (
