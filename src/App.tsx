@@ -59,7 +59,7 @@ import {
   Camera,
   Paperclip
 } from "lucide-react";
-import { Recipe } from "./types";
+import { Recipe, Nutrition } from "./types";
 import { DEFAULT_RECIPES } from "./defaultRecipes";
 
 // Check if running inside Google AI Studio environment
@@ -152,6 +152,15 @@ export function formatCzechNumber(val: number): string {
   const precision = val < 10 ? 100 : 10;
   const rounded = Math.round(val * precision) / precision;
   return rounded.toString().replace(".", ",");
+}
+
+export function formatNutritionLine(n?: Nutrition | null): string | null {
+  if (!n || typeof n.calories !== "number" || !Number.isFinite(n.calories)) {
+    return null;
+  }
+  const fmt = (v: number | undefined) =>
+    typeof v === "number" && Number.isFinite(v) ? formatCzechNumber(v) : "0";
+  return `Na 100 g: ${fmt(n.calories)} kcal • Bílkoviny ${fmt(n.proteins)} g • Sacharidy ${fmt(n.carbohydrates)} g (cukry ${fmt(n.sugars)} g) • Tuky ${fmt(n.fats)} g (nasycené ${fmt(n.saturatedFats)} g) • Vláknina ${fmt(n.fiber)} g • Sůl ${fmt(n.salt)} g`;
 }
 
 export function formatRecipeDate(isoString?: string): string | null {
@@ -765,8 +774,10 @@ export default function App() {
   const [editingCategoryName, setEditingCategoryName] = useState<string | null>(null);
   const [editingCategoryValue, setEditingCategoryValue] = useState("");
 
-  // Nutrition states
-  const [showNutritionModal, setShowNutritionModal] = useState(false);
+  // Nutrition calculation states (on-demand during recipe editing)
+  const [editNutrition, setEditNutrition] = useState<Nutrition | null>(null);
+  const [isCalculatingNutrition, setIsCalculatingNutrition] = useState(false);
+  const [nutritionError, setNutritionError] = useState<string | null>(null);
   
   const [isSavingRecipe, setIsSavingRecipe] = useState(false);
   
@@ -1016,6 +1027,7 @@ export default function App() {
             setEditEstimatedCookingTime(updatedSelected.estimatedCookingTime || "");
             setEditDifficulty(updatedSelected.difficulty || "Střední");
             setEditCategory(updatedSelected.category || getRecipeCategory(updatedSelected));
+            setEditNutrition(updatedSelected.nutritionPer100g ?? null);
           }
         }
       }
@@ -1603,10 +1615,52 @@ export default function App() {
     setEditEstimatedCookingTime(selectedRecipe.estimatedCookingTime || "");
     setEditDifficulty(selectedRecipe.difficulty || "Střední");
     setEditCategory(selectedRecipe.category || getRecipeCategory(selectedRecipe));
+    setEditNutrition(selectedRecipe.nutritionPer100g ?? null);
+    setNutritionError(null);
     setEditPrompt("");
     setEditError(null);
     setEditLogs([]);
     setIsEditing(true);
+  };
+
+  const handleCalculateNutrition = async () => {
+    if (!isAdmin) {
+      navigateToLoginModal();
+      return;
+    }
+    if (!selectedRecipe) return;
+
+    const ingredients = editIngredientsText.split("\n").map(i => i.trim()).filter(Boolean);
+    const instructions = editInstructionsText.split("\n").map(i => i.trim()).filter(Boolean);
+    if (!editTitle.trim() || ingredients.length === 0) {
+      setNutritionError("Pro výpočet nutričních hodnot zadejte název a alespoň jednu surovinu.");
+      return;
+    }
+
+    setIsCalculatingNutrition(true);
+    setNutritionError(null);
+    try {
+      const response = await fetch("/api/calculate-nutrition", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "x-admin-password": adminPassword,
+        },
+        body: JSON.stringify({
+          recipe: { title: editTitle.trim(), ingredients, instructions },
+          adminPassword,
+        }),
+      });
+      if (!response.ok) {
+        throw new Error(await readApiError(response, "Nepodařilo se zjistit nutriční hodnoty."));
+      }
+      const nutrition: Nutrition = await response.json();
+      setEditNutrition(nutrition);
+    } catch (err: any) {
+      setNutritionError(err.message || "Chyba při výpočtu nutričních hodnot.");
+    } finally {
+      setIsCalculatingNutrition(false);
+    }
   };
 
   const handleSaveEditedRecipe = async (e?: React.FormEvent) => {
@@ -1635,24 +1689,20 @@ export default function App() {
       updatedAt: new Date().toISOString()
     };
 
-    try {
-      const response = await fetch("/api/calculate-nutrition", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "x-admin-password": adminPassword,
-        },
-        body: JSON.stringify({ recipe: updatedRecipe, adminPassword }),
-      });
-      if (response.ok) {
-        updatedRecipe.nutritionPer100g = await response.json();
-      }
-    } catch (err) {
-      console.warn("Could not calculate nutrition for edited recipe", err);
+    const hadNutrition = Boolean(selectedRecipe.nutritionPer100g);
+    if (editNutrition) {
+      updatedRecipe.nutritionPer100g = editNutrition;
+    } else {
+      delete updatedRecipe.nutritionPer100g;
     }
 
+    const payloadForServer: any =
+      !editNutrition && hadNutrition
+        ? { ...updatedRecipe, nutritionPer100g: null }
+        : updatedRecipe;
+
     const updatedRecipesList = recipes.map(r => r.id === selectedRecipe.id ? updatedRecipe : r);
-    await saveRecipesToStorage(updatedRecipesList, updatedRecipe);
+    await saveRecipesToStorage(updatedRecipesList, payloadForServer);
     setSelectedRecipe(updatedRecipe);
     setIsEditing(false);
     setIsSavingRecipe(false);
@@ -1920,22 +1970,6 @@ export default function App() {
       createdAt: nowIso,
       updatedAt: nowIso
     };
-
-    try {
-      const response = await fetch("/api/calculate-nutrition", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "x-admin-password": adminPassword,
-        },
-        body: JSON.stringify({ recipe: newRecipe, adminPassword }),
-      });
-      if (response.ok) {
-        newRecipe.nutritionPer100g = await response.json();
-      }
-    } catch (err) {
-      console.warn("Could not calculate nutrition for new recipe", err);
-    }
 
     const updatedRecipes = [newRecipe, ...recipes];
     const savedOnline = await saveRecipesToStorage(updatedRecipes, newRecipe);
@@ -2413,7 +2447,7 @@ ${selectedRecipe.instructions && selectedRecipe.instructions.length > 0
 ${selectedRecipe.applianceTips || "Bez tipů pro spotřebič."}
 
 --- VĚDECKÉ GASTRONOMICKÉ ZDŮVODNĚNÍ ---
-${selectedRecipe.expertJustification || "Bez doplňujícího vědeckého odůvodnění."}
+${selectedRecipe.expertJustification || "Bez doplňujícího vědeckého odůvodnění."}${formatNutritionLine(selectedRecipe.nutritionPer100g) ? `\n\n--- NUTRIČNÍ HODNOTY ---\n${formatNutritionLine(selectedRecipe.nutritionPer100g)}` : ""}
 
 ${separator}
 Stabilita, přesnost a kulinářské inženýrství • AI KUCHAŘKA
@@ -5729,6 +5763,58 @@ ${separator}`;
                             className="w-full text-sm p-3 border border-[#E8E8E1] rounded-lg bg-[#FDFCF7] text-[#2C2C2C] focus:outline-hidden focus:ring-1 focus:ring-[#1B4332]"
                           />
                         </div>
+
+                        {/* Optional On-Demand Nutrition Values */}
+                        <div className="space-y-2 md:col-span-2 bg-[#F0F4F1] border border-[#DCE5DE] rounded-xl p-4">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <label className="text-xs font-bold text-[#1B4332] uppercase tracking-wider flex items-center gap-1.5">
+                              <Activity className="h-4 w-4 text-[#2D6A4F]" />
+                              <span>Nutriční hodnoty (na 100 g)</span>
+                              <span className="text-[10px] text-amber-800 font-medium lowercase ml-1">volitelné</span>
+                            </label>
+                            <div className="flex items-center gap-2">
+                              {editNutrition && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setEditNutrition(null);
+                                    setNutritionError(null);
+                                  }}
+                                  disabled={isCalculatingNutrition}
+                                  className="px-2.5 py-1.5 rounded-lg text-xs font-semibold text-red-700 bg-white hover:bg-red-50 border border-red-200 transition-all cursor-pointer disabled:opacity-50"
+                                >
+                                  Odstranit
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                onClick={handleCalculateNutrition}
+                                disabled={isCalculatingNutrition}
+                                className="px-3 py-1.5 rounded-lg text-xs font-bold text-white bg-[#2D6A4F] hover:bg-[#1B4332] transition-all flex items-center gap-1.5 cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed shadow-2xs"
+                              >
+                                <Sparkles className={`h-3.5 w-3.5 ${isCalculatingNutrition ? "animate-spin" : ""}`} />
+                                <span>{isCalculatingNutrition ? "Počítám..." : "Zjistit nutriční hodnoty (AI)"}</span>
+                              </button>
+                            </div>
+                          </div>
+
+                          {formatNutritionLine(editNutrition) ? (
+                            <p className="text-xs font-semibold text-[#1B4332] bg-white border border-[#DCE5DE] rounded-lg px-3 py-2">
+                              {formatNutritionLine(editNutrition)}
+                            </p>
+                          ) : (
+                            <p className="text-[11px] text-slate-600 italic">
+                              Volitelné – kliknutím spočítá AI hodnoty podle surovin a uloží se do receptu. Běžné uložení na výpočet nečeká.
+                            </p>
+                          )}
+
+                          {nutritionError && (
+                            <div className="p-2.5 bg-red-50 border border-red-200 text-red-800 rounded-lg text-xs flex items-center gap-2">
+                              <AlertCircle className="h-4 w-4 text-red-600 shrink-0" />
+                              <span>{nutritionError}</span>
+                            </div>
+                          )}
+                        </div>
                       </div>
                     </form>
                   </div>
@@ -6455,6 +6541,16 @@ ${separator}`;
                         <Info className="h-5 w-5 text-[#1B4332]" />
                         <h3 className="text-base font-bold uppercase tracking-wider text-[#1B4332]">Podrobnosti o receptu</h3>
                       </div>
+
+                      {formatNutritionLine(selectedRecipe.nutritionPer100g) && (
+                        <div className="bg-[#F0F4F1] border border-[#DCE5DE] px-4 py-2.5 rounded-xl flex items-center gap-2 text-xs text-[#1B4332]">
+                          <Activity className="h-4 w-4 text-[#2D6A4F] shrink-0" />
+                          <p className="font-semibold leading-snug">
+                            <span className="uppercase tracking-wider font-bold mr-1.5">Nutriční hodnoty:</span>
+                            {formatNutritionLine(selectedRecipe.nutritionPer100g)}
+                          </p>
+                        </div>
+                      )}
 
                       <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
                         {/* Summary Block */}

@@ -3,7 +3,7 @@ import path from "path";
 import fs from "fs";
 import { GoogleGenAI, Type, ThinkingLevel } from "@google/genai";
 import { initializeApp } from "firebase/app";
-import { getFirestore, collection, getDocs, setDoc, doc, deleteDoc, query, limit } from "firebase/firestore";
+import { getFirestore, collection, getDocs, setDoc, doc, deleteDoc, deleteField } from "firebase/firestore";
 import dotenv from "dotenv";
 
 dotenv.config();
@@ -344,7 +344,6 @@ function normalizeRecipePayload(recipeData: any, existingId?: string) {
   }
   normalized.createdAt = normalized.createdAt || new Date().toISOString();
   normalized.updatedAt = new Date().toISOString();
-  ensureNutrition([normalized]);
   return normalized;
 }
 
@@ -387,7 +386,6 @@ app.get(["/api", "/api/recipes", "/recipes"], async (req, res) => {
       } catch(e) {}
     }
     
-    recipes = ensureNutrition(recipes);
     return res.json(recipes);
   } catch (err) {
     console.error("[Recipes DB] Chyba pri nacitani receptu:", err);
@@ -403,10 +401,14 @@ app.post(["/api", "/api/recipes", "/recipes"], async (req, res) => {
 
     // Fast single-recipe upsert (ideal for mobile/tablet & Vercel)
     if (req.body && req.body.recipe && typeof req.body.recipe === "object") {
-      const r = { ...req.body.recipe };
+      const r: any = { ...req.body.recipe };
       r.id = r.id || slugify(r.title || `recipe-${Date.now()}`);
-      ensureNutrition([r]);
-      await setDoc(doc(db, "recipes", r.id), r, { merge: true });
+      const firestorePayload: any = { ...r };
+      if (r.nutritionPer100g === null) {
+        firestorePayload.nutritionPer100g = deleteField();
+        delete r.nutritionPer100g;
+      }
+      await setDoc(doc(db, "recipes", r.id), firestorePayload, { merge: true });
       return res.json({ success: true, recipe: r });
     }
 
@@ -891,16 +893,56 @@ app.post("/api/calculate-nutrition", async (req, res) => {
     }
     const ai = getAi();
     if (!ai) return res.status(503).json({ error: "Gemini API klíč chybí." });
-    const { recipe } = req.body;
-    
-    const prompt = `Jsi nutriční specialista. Spočítej nutriční hodnoty na 100g hotového pokrmu.\nRecept: ${recipe.title}\nSuroviny:\n${recipe.ingredients.join('\n')}\nPostup:\n${recipe.instructions.join('\n')}\nVrať POUZE JSON objekt (calories, proteins, carbohydrates, sugars, fats, saturatedFats, fiber, salt).`;
-    
+    const { recipe } = req.body || {};
+    if (!recipe || !recipe.title || !Array.isArray(recipe.ingredients) || recipe.ingredients.length === 0) {
+      return res.status(400).json({ error: "Chybí název nebo seznam surovin pro výpočet nutričních hodnot." });
+    }
+
+    const ingredientsText = recipe.ingredients.join("\n");
+    const instructionsText = Array.isArray(recipe.instructions) ? recipe.instructions.join("\n") : "";
+    const prompt = `Jsi nutriční specialista. Spočítej realistické nutriční hodnoty na 100 g hotového pokrmu na základě běžných nutričních tabulek.\nRecept: ${recipe.title}\nSuroviny:\n${ingredientsText}\nPostup:\n${instructionsText}\nVrať POUZE JSON objekt podle schématu (calories v kcal, ostatní hodnoty v gramech na 100 g hotového jídla).`;
+
     const { response } = await generateContentWithRetry(ai, {
       contents: prompt,
-      config: { responseMimeType: "application/json" }
+      config: {
+        responseMimeType: "application/json",
+        responseSchema: {
+          type: Type.OBJECT,
+          required: ["calories", "proteins", "carbohydrates", "sugars", "fats", "saturatedFats", "fiber", "salt"],
+          properties: {
+            calories: { type: Type.NUMBER, description: "kcal per 100g" },
+            proteins: { type: Type.NUMBER, description: "g per 100g" },
+            carbohydrates: { type: Type.NUMBER, description: "g per 100g" },
+            sugars: { type: Type.NUMBER, description: "g per 100g" },
+            fats: { type: Type.NUMBER, description: "g per 100g" },
+            saturatedFats: { type: Type.NUMBER, description: "g per 100g" },
+            fiber: { type: Type.NUMBER, description: "g per 100g" },
+            salt: { type: Type.NUMBER, description: "g per 100g" },
+          },
+        },
+      },
     });
-    
-    res.json(parseAiJson(response.text));
+
+    const parsed = parseAiJson(response.text);
+    const num = (v: any, decimals = 1) => {
+      const n = Number(v);
+      if (!Number.isFinite(n) || n < 0) return 0;
+      const factor = Math.pow(10, decimals);
+      return Math.round(n * factor) / factor;
+    };
+
+    const nutrition = {
+      calories: num(parsed.calories, 0),
+      proteins: num(parsed.proteins, 1),
+      carbohydrates: num(parsed.carbohydrates, 1),
+      sugars: num(parsed.sugars, 1),
+      fats: num(parsed.fats, 1),
+      saturatedFats: num(parsed.saturatedFats, 1),
+      fiber: num(parsed.fiber, 1),
+      salt: num(parsed.salt, 2),
+    };
+
+    res.json(nutrition);
   } catch (err: any) {
     res.status(500).json({ error: err.message });
   }
