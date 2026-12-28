@@ -5,7 +5,7 @@ import { GoogleGenAI, Type, ThinkingLevel } from "@google/genai";
 import { initializeApp } from "firebase/app";
 import { getFirestore, collection, getDocs, getDoc, setDoc, doc, deleteDoc, deleteField } from "firebase/firestore/lite";
 
-const SHOPPING_CART_DOC_ID = "__shopping_cart__";
+const SHOPPING_CART_DOC_ID = "system-shopping-cart";
 import dotenv from "dotenv";
 
 dotenv.config();
@@ -532,7 +532,9 @@ app.post("/api/cart", async (req, res) => {
         name: item.name.trim(),
         checked: Boolean(item.checked),
       }));
-    const updatedAt = new Date().toISOString();
+    const rawUpdatedAt = typeof req.body?.updatedAt === "string" ? req.body.updatedAt.trim() : "";
+    const parsedUpdatedAt = rawUpdatedAt && !isNaN(Date.parse(rawUpdatedAt)) ? new Date(rawUpdatedAt).toISOString() : "";
+    const updatedAt = parsedUpdatedAt || new Date().toISOString();
     const t0 = Date.now();
     await setDoc(doc(db, "recipes", SHOPPING_CART_DOC_ID), {
       isSystemCart: true,

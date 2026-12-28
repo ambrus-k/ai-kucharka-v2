@@ -606,16 +606,66 @@ export default function App() {
     }
   });
   const cartItemsRef = useRef<{ id: string; name: string; checked: boolean }[]>(cartItems);
+  const cartUpdatedAtRef = useRef<string | null>(
+    (() => {
+      try {
+        return localStorage.getItem("ai_kucharka_cart_updated_at");
+      } catch {
+        return null;
+      }
+    })()
+  );
   const [isCartOpen, setIsCartOpen] = useState<boolean>(false);
   const [customCartItem, setCustomCartItem] = useState<string>("");
   const [confirmClearCart, setConfirmClearCart] = useState<boolean>(false);
   const [cartSyncStatus, setCartSyncStatus] = useState<"idle" | "loading" | "saving" | "synced" | "error">("idle");
-  const [cartSyncedAt, setCartSyncedAt] = useState<string | null>(null);
+  const [cartSyncedAt, setCartSyncedAt] = useState<string | null>(cartUpdatedAtRef.current);
 
   useEffect(() => {
     cartItemsRef.current = cartItems;
     localStorage.setItem("ai_kucharka_cart", JSON.stringify(cartItems));
   }, [cartItems]);
+
+  const pushCartSnapshotToServer = async (
+    itemsToPush: { id: string; name: string; checked: boolean }[],
+    updatedAtIso: string,
+    pwd: string
+  ): Promise<boolean> => {
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 15000);
+    try {
+      const res = await fetch("/api/cart", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "x-admin-password": pwd,
+        },
+        body: JSON.stringify({ items: itemsToPush, updatedAt: updatedAtIso, adminPassword: pwd }),
+        signal: controller.signal,
+      });
+      if (!res.ok) {
+        setCartSyncStatus("error");
+        return false;
+      }
+      const data = await res.json().catch(() => ({}));
+      const savedTs = data?.updatedAt || updatedAtIso;
+      // Only move cursor forward if no newer local edit happened while saving
+      const savedMs = Date.parse(savedTs) || 0;
+      const currentMs = cartUpdatedAtRef.current ? Date.parse(cartUpdatedAtRef.current) || 0 : 0;
+      if (savedMs >= currentMs) {
+        cartUpdatedAtRef.current = savedTs;
+        localStorage.setItem("ai_kucharka_cart_updated_at", savedTs);
+        setCartSyncedAt(savedTs);
+      }
+      setCartSyncStatus("synced");
+      return true;
+    } catch {
+      setCartSyncStatus("error");
+      return false;
+    } finally {
+      clearTimeout(timeoutId);
+    }
+  };
 
   const loadCartFromServer = async (passwordOverride?: string) => {
     const pwd = passwordOverride ?? adminPassword;
@@ -631,10 +681,31 @@ export default function App() {
         return;
       }
       const data = await res.json();
-      if (Array.isArray(data?.items)) {
-        cartItemsRef.current = data.items;
-        setCartItems(data.items);
-        setCartSyncedAt(data.updatedAt || new Date().toISOString());
+      const serverItems = Array.isArray(data?.items) ? data.items : [];
+      const serverUpdatedAt: string | null = typeof data?.updatedAt === "string" ? data.updatedAt : null;
+      const serverMs = serverUpdatedAt ? Date.parse(serverUpdatedAt) || 0 : 0;
+      const localMs = cartUpdatedAtRef.current ? Date.parse(cartUpdatedAtRef.current) || 0 : 0;
+
+      if (serverMs > localMs) {
+        // Server has newer changes (e.g., edited on phone) -> overwrite local
+        cartItemsRef.current = serverItems;
+        cartUpdatedAtRef.current = serverUpdatedAt;
+        setCartItems(serverItems);
+        localStorage.setItem("ai_kucharka_cart", JSON.stringify(serverItems));
+        if (serverUpdatedAt) {
+          localStorage.setItem("ai_kucharka_cart_updated_at", serverUpdatedAt);
+          setCartSyncedAt(serverUpdatedAt);
+        }
+        setCartSyncStatus("synced");
+      } else if (localMs > serverMs && (cartItemsRef.current.length > 0 || serverMs > 0)) {
+        // Local has newer changes -> push local to overwrite older server copy
+        setCartSyncStatus("saving");
+        await pushCartSnapshotToServer(
+          cartItemsRef.current,
+          cartUpdatedAtRef.current || new Date().toISOString(),
+          pwd
+        );
+      } else {
         setCartSyncStatus("synced");
       }
     } catch {
@@ -648,37 +719,17 @@ export default function App() {
       | ((prev: { id: string; name: string; checked: boolean }[]) => { id: string; name: string; checked: boolean }[])
   ) => {
     const nextItems = typeof updater === "function" ? updater(cartItemsRef.current) : updater;
+    const nowIso = new Date().toISOString();
     cartItemsRef.current = nextItems;
+    cartUpdatedAtRef.current = nowIso;
     setCartItems(nextItems);
     localStorage.setItem("ai_kucharka_cart", JSON.stringify(nextItems));
+    localStorage.setItem("ai_kucharka_cart_updated_at", nowIso);
 
     if (!isAdmin || !adminPassword) return;
 
     setCartSyncStatus("saving");
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 15000);
-    try {
-      const res = await fetch("/api/cart", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "x-admin-password": adminPassword,
-        },
-        body: JSON.stringify({ items: nextItems, adminPassword }),
-        signal: controller.signal,
-      });
-      if (!res.ok) {
-        setCartSyncStatus("error");
-        return;
-      }
-      const data = await res.json().catch(() => ({}));
-      setCartSyncedAt(data?.updatedAt || new Date().toISOString());
-      setCartSyncStatus("synced");
-    } catch {
-      setCartSyncStatus("error");
-    } finally {
-      clearTimeout(timeoutId);
-    }
+    await pushCartSnapshotToServer(nextItems, nowIso, adminPassword);
   };
 
   useEffect(() => {
@@ -757,6 +808,21 @@ export default function App() {
       loadCartFromServer(adminPassword);
     }
   }, [isCartOpen]);
+
+  useEffect(() => {
+    if (!isCartOpen || !isAdmin || !adminPassword) return;
+    const handleFocusOrVisible = () => {
+      if (document.visibilityState === "visible") {
+        loadCartFromServer(adminPassword);
+      }
+    };
+    window.addEventListener("focus", handleFocusOrVisible);
+    document.addEventListener("visibilitychange", handleFocusOrVisible);
+    return () => {
+      window.removeEventListener("focus", handleFocusOrVisible);
+      document.removeEventListener("visibilitychange", handleFocusOrVisible);
+    };
+  }, [isCartOpen, isAdmin, adminPassword]);
   const [showAdminSettingsModal, setShowAdminSettingsModal] = useState(false);
   const [activeAdminTab, setActiveAdminTab] = useState<"backup" | "diagnostics" | "categories">("backup");
 
