@@ -627,6 +627,72 @@ export default function App() {
     setIsCartOpen(true);
   };
 
+  const handleExportCartToGoogleKeep = async () => {
+    if (cartItems.length === 0) return;
+
+    const unchecked = cartItems.filter(item => !item.checked);
+    const itemsToExport = unchecked.length > 0 ? unchecked : cartItems;
+    const listText = itemsToExport.map(item => item.name.trim()).filter(Boolean).join("\n");
+    const title = selectedRecipe
+      ? `Nákupní seznam – ${selectedRecipe.title}`
+      : "Nákupní seznam – AI Kuchařka";
+
+    const isMobile = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent || "");
+
+    if (isMobile && typeof navigator !== "undefined" && typeof navigator.share === "function") {
+      try {
+        await navigator.share({ title, text: listText });
+        return;
+      } catch (err: any) {
+        if (err?.name === "AbortError") {
+          return;
+        }
+        // Fall through to clipboard + Keep web URL if share fails
+      }
+    }
+
+    let copied = false;
+    try {
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+        await navigator.clipboard.writeText(listText);
+        copied = true;
+      }
+    } catch {
+      copied = false;
+    }
+
+    if (!copied) {
+      const textarea = document.createElement("textarea");
+      textarea.value = listText;
+      textarea.style.position = "fixed";
+      textarea.style.opacity = "0";
+      document.body.appendChild(textarea);
+      textarea.focus();
+      textarea.select();
+      try {
+        copied = document.execCommand("copy");
+      } catch {
+        copied = false;
+      }
+      document.body.removeChild(textarea);
+    }
+
+    window.open("https://keep.google.com/", "_blank", "noopener,noreferrer");
+
+    const toastId = Date.now().toString();
+    setToast({
+      id: toastId,
+      title: copied ? "Seznam zkopírován pro Google Keep" : "Otevírám Google Keep",
+      message: copied
+        ? `V Google Keep klikněte na Nový seznam a stiskněte Ctrl+V (${itemsToExport.length} položek).`
+        : "Nepodařilo se zkopírovat automaticky — použijte prosím tlačítko Kopírovat seznam.",
+      type: copied ? "success" : "warn",
+    });
+    setTimeout(() => {
+      setToast(prev => (prev && prev.id === toastId ? null : prev));
+    }, 7000);
+  };
+
   // Automatically reset the recipe scale factor back to 1 when switching to another recipe as requested
   useEffect(() => {
     setScaleFactor(1);
@@ -7165,21 +7231,32 @@ ${separator}`;
               </form>
 
               {cartItems.length > 0 && (
-                <div className="flex gap-2 justify-between pt-1 text-xs">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const text = cartItems
-                        .map(i => `${i.checked ? "[x]" : "[ ]"} ${i.name}`)
-                        .join("\n");
-                      navigator.clipboard.writeText(text);
-                      alert("Nákupní lístek byl zkopírován do schránky!");
-                    }}
-                    className="text-[#1B4332] hover:underline font-bold flex items-center gap-1 cursor-pointer"
-                  >
-                    <Copy className="h-3 w-3" />
-                    <span>Kopírovat seznam</span>
-                  </button>
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-xs">
+                  <div className="flex flex-wrap items-center gap-3">
+                    <button
+                      type="button"
+                      onClick={handleExportCartToGoogleKeep}
+                      className="bg-amber-500 hover:bg-amber-600 text-white font-bold px-3 py-1.5 rounded-lg flex items-center gap-1.5 shadow-2xs cursor-pointer transition-all"
+                      title="Na mobilu otevře sdílení do Google Keep; na počítači zkopíruje seznam do schránky a otevře Google Keep."
+                    >
+                      <Share className="h-3.5 w-3.5 shrink-0" />
+                      <span>Do Google Keep</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const text = cartItems
+                          .map(i => `${i.checked ? "[x]" : "[ ]"} ${i.name}`)
+                          .join("\n");
+                        navigator.clipboard.writeText(text);
+                        alert("Nákupní lístek byl zkopírován do schránky!");
+                      }}
+                      className="text-[#1B4332] hover:underline font-bold flex items-center gap-1 cursor-pointer"
+                    >
+                      <Copy className="h-3 w-3" />
+                      <span>Kopírovat seznam</span>
+                    </button>
+                  </div>
                   {confirmClearCart ? (
                     <div className="flex items-center gap-2 bg-red-50 text-red-700 p-1 px-2 rounded-lg border border-red-100 animate-fade-in select-none">
                       <span className="font-semibold text-[10px]">Vymazat košík?</span>
