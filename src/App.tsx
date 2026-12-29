@@ -57,7 +57,8 @@ import {
   MessageSquare,
   Send,
   Camera,
-  Paperclip
+  Paperclip,
+  HelpCircle
 } from "lucide-react";
 import { Recipe, Nutrition } from "./types";
 import { DEFAULT_RECIPES } from "./defaultRecipes";
@@ -905,14 +906,7 @@ export default function App() {
   const [collapsedAlphabet, setCollapsedAlphabet] = useState<Record<string, boolean>>({});
   const [sidebarViewMode, setSidebarViewMode] = useState<"druh" | "abeceda" | "datum">("druh");
   const [dateSortOrder, setDateSortOrder] = useState<"desc" | "asc">("desc");
-  const [mobileActiveTab, setMobileActiveTab] = useState<"list" | "home">("home");
-
-  // Auto-reset mobile active tab to home view (intro screen) when no recipe is selected
-  useEffect(() => {
-    if (!selectedRecipe) {
-      setMobileActiveTab("home");
-    }
-  }, [selectedRecipe]);
+  const [showHelpModal, setShowHelpModal] = useState(false);
 
   // States for input portal
   const [rawText, setRawText] = useState("");
@@ -1507,8 +1501,8 @@ export default function App() {
     showAdminSettingsModal ||
     showCategoryEditorModal ||
     showLoginModal ||
+    showHelpModal ||
     showExportView ||
-    mobileActiveTab === "list" ||
     searchQuery
   );
 
@@ -1526,7 +1520,7 @@ export default function App() {
     setShowAdminSettingsModal(false);
     setShowCategoryEditorModal(false);
     setShowLoginModal(false);
-    setMobileActiveTab("home");
+    setShowHelpModal(false);
     setSearchQuery("");
     setAuditSteps(null);
     setProposedChange(null);
@@ -1551,6 +1545,7 @@ export default function App() {
     setShowAdminSettingsModal(false);
     setShowCategoryEditorModal(false);
     setShowLoginModal(false);
+    setShowHelpModal(false);
     setCheckedIngredients({});
     setCheckedInstructions({});
     setAuditSteps(null);
@@ -1632,16 +1627,34 @@ export default function App() {
     setShowExportView(true);
   };
 
-  const navigateToMobileTab = (tab: "list" | "home", pushHistory = true) => {
+  const navigateToHelpModal = (pushHistory = true) => {
     if (pushHistory && !isPoppingStateRef.current) {
-      window.history.pushState(
-        { type: tab === "list" ? "mobile-list" : "home", stepIdx: ++historyStepCountRef.current },
-        "",
-        tab === "list" ? "#seznam" : window.location.pathname
-      );
+      window.history.pushState({ type: "help", stepIdx: ++historyStepCountRef.current }, "", "#napoveda");
     }
-    setMobileActiveTab(tab);
+    setShowHelpModal(true);
   };
+
+  const closeHelpModal = () => {
+    if (window.history.state?.type === "help") {
+      window.history.back();
+      return;
+    }
+    setShowHelpModal(false);
+    if (window.location.hash === "#napoveda") {
+      window.history.replaceState(null, "", window.location.pathname + window.location.search);
+    }
+  };
+
+  useEffect(() => {
+    if (!showHelpModal) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        closeHelpModal();
+      }
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [showHelpModal]);
 
 
 
@@ -1675,6 +1688,13 @@ export default function App() {
       }
       return;
     }
+    if (showHelpModal) {
+      setShowHelpModal(false);
+      if (window.location.hash === "#napoveda") {
+        window.history.replaceState(null, "", window.location.pathname + window.location.search);
+      }
+      return;
+    }
     if (showExportView) {
       setShowExportView(false);
       return;
@@ -1685,10 +1705,6 @@ export default function App() {
     }
     if (selectedRecipe) {
       setSelectedRecipe(null);
-      return;
-    }
-    if (mobileActiveTab === "list") {
-      setMobileActiveTab("home");
       return;
     }
     if (searchQuery) {
@@ -1712,7 +1728,7 @@ export default function App() {
         setShowAdminSettingsModal(false);
         setShowCategoryEditorModal(false);
         setShowLoginModal(false);
-        setMobileActiveTab("home");
+        setShowHelpModal(false);
         setSearchQuery("");
       } else if (state.type === "recipe" && state.recipeId) {
         const found = recipes.find(r => r.id === state.recipeId);
@@ -1725,6 +1741,7 @@ export default function App() {
           setShowAdminSettingsModal(false);
           setShowCategoryEditorModal(false);
           setShowLoginModal(false);
+          setShowHelpModal(false);
         } else {
           setSelectedRecipe(null);
         }
@@ -1740,6 +1757,7 @@ export default function App() {
           setShowAdminSettingsModal(false);
           setShowCategoryEditorModal(false);
           setShowLoginModal(false);
+          setShowHelpModal(false);
         }
       } else if (state.type === "add-recipe") {
         setShowAddRecipeModal(true);
@@ -1747,35 +1765,39 @@ export default function App() {
         setShowAdminSettingsModal(false);
         setShowCategoryEditorModal(false);
         setShowLoginModal(false);
+        setShowHelpModal(false);
       } else if (state.type === "cart") {
         setIsCartOpen(true);
         setShowAddRecipeModal(false);
         setShowAdminSettingsModal(false);
         setShowCategoryEditorModal(false);
         setShowLoginModal(false);
+        setShowHelpModal(false);
       } else if (state.type === "admin") {
         setShowAdminSettingsModal(true);
         setShowAddRecipeModal(false);
         setIsCartOpen(false);
         setShowCategoryEditorModal(false);
         setShowLoginModal(false);
+        setShowHelpModal(false);
       } else if (state.type === "categories") {
         setShowCategoryEditorModal(true);
         setShowAddRecipeModal(false);
         setIsCartOpen(false);
         setShowAdminSettingsModal(false);
         setShowLoginModal(false);
+        setShowHelpModal(false);
       } else if (state.type === "login") {
         setShowLoginModal(true);
         setShowAddRecipeModal(false);
         setIsCartOpen(false);
         setShowAdminSettingsModal(false);
         setShowCategoryEditorModal(false);
+        setShowHelpModal(false);
       } else if (state.type === "export") {
         setShowExportView(true);
-      } else if (state.type === "mobile-list") {
-        setSelectedRecipe(null);
-        setMobileActiveTab("list");
+      } else if (state.type === "help") {
+        setShowHelpModal(true);
         setShowAddRecipeModal(false);
         setIsCartOpen(false);
         setShowAdminSettingsModal(false);
@@ -1794,7 +1816,7 @@ export default function App() {
     };
   }, [recipes]);
 
-  // Handle startup initialization - ALWAYS start on home screen ("Vítejte v AI Kuchařce")
+  // Handle startup initialization - ALWAYS start on home screen (Seznam receptů)
   useEffect(() => {
     setSelectedRecipe(null);
     setIsEditing(false);
@@ -1804,7 +1826,7 @@ export default function App() {
     setShowAdminSettingsModal(false);
     setShowCategoryEditorModal(false);
     setShowLoginModal(false);
-    setMobileActiveTab("home");
+    setShowHelpModal(false);
     setSearchQuery("");
 
     // Ensure clean state without automatic popup on reload
@@ -4627,7 +4649,21 @@ ${separator}`;
             null
           )}
 
-          {/* GENERAL ACTIONS (Shed for both home and recipe detailed views) */}
+          {/* GENERAL ACTIONS (Shared for both home and recipe detailed views) */}
+          {/* NÁPOVĚDA / O KUCHAŘCE (?) */}
+          <button
+            type="button"
+            id="btn-help-about"
+            onClick={() => navigateToHelpModal()}
+            className={`bg-[#F5F5F0] hover:bg-[#E8E8E1] text-[#1B4332] border border-[#E8E8E1] hover:border-[#1B4332]/30 font-bold rounded-xl shadow-xs transition-all flex items-center justify-center cursor-pointer active:scale-95 ${
+              selectedRecipe ? "p-1.5" : "p-2"
+            }`}
+            title="Nápověda a o kuchařce"
+            aria-label="Nápověda a o kuchařce"
+          >
+            <HelpCircle className={`${selectedRecipe ? "h-4 w-4" : "h-4.5 w-4.5"} text-[#1B4332]`} />
+          </button>
+
           {/* NÁKUPNÍ KOŠÍK / LIST */}
           <button
             onClick={navigateToCartModal}
@@ -4682,506 +4718,9 @@ ${separator}`;
       
 
       {/* BODY WORKSPACE */}
-      <div className="flex-1 max-w-[1600px] w-full mx-auto flex flex-col md:flex-row gap-0 relative min-h-[calc(100dvh-3.5rem)] print:h-auto print:overflow-visible">
-        
-        {/* MOBILE NAVIGATION TABS (Only visible on mobile when no recipe is selected) */}
-        {!selectedRecipe && (
-          <div className="md:hidden no-print w-full bg-white border-b border-[#E8E8E1] p-2 flex gap-2 flex-shrink-0">
-            <button
-              onClick={() => navigateToMobileTab("list")}
-              className={`flex-1 py-2.5 px-3 rounded-xl text-xs font-bold transition-all flex items-center justify-center gap-2 cursor-pointer ${
-                mobileActiveTab === "list"
-                  ? "bg-[#1B4332] text-white shadow-xs"
-                  : "bg-[#F5F5F0] text-[#5C5C50] hover:text-[#1B4332] hover:bg-[#F5F5F0]/80"
-              }`}
-            >
-              <BookOpen className="h-4 w-4" />
-              <span>Seznam receptů</span>
-            </button>
-            <button
-              onClick={() => navigateToMobileTab("home")}
-              className={`flex-1 py-2.5 px-3 rounded-xl text-xs font-bold transition-all flex items-center justify-center gap-2 cursor-pointer ${
-                mobileActiveTab === "home"
-                  ? "bg-[#1B4332] text-white shadow-xs"
-                  : "bg-[#F5F5F0] text-[#5C5C50] hover:text-[#1B4332] hover:bg-[#F5F5F0]/80"
-              }`}
-            >
-              <ChefHat className="h-4 w-4" />
-              <span>O kuchařce (Úvod)</span>
-            </button>
-          </div>
-        )}
-
-        {/* LEFT SIDEBAR: RECIPE LIST */}
-        <aside className={`no-print w-full md:w-80 lg:w-96 border-r border-[#E8E8E1] bg-white flex-col flex-shrink-0 ${
-          selectedRecipe 
-            ? "hidden" 
-            : mobileActiveTab === "list"
-              ? "flex flex-1 md:flex-initial md:sticky md:top-14 md:h-[calc(100dvh-3.5rem)] md:overflow-hidden"
-              : "hidden md:flex md:sticky md:top-14 md:h-[calc(100dvh-3.5rem)] md:overflow-hidden"
-        }`}>
-
-          {/* SEARCH & FILTER CONTROLS */}
-          <div className="p-4 border-b border-[#E8E8E1] bg-[#FDFCF7]/60 flex flex-col gap-3">
-            {/* Top row with Title and Nový recept button */}
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-bold text-[#1B4332] uppercase tracking-wider font-serif">
-                Recepty ({recipes.length})
-              </span>
-              {!isReadOnly && isAdmin && (
-              <button
-                type="button"
-                onClick={() => navigateToAddRecipeModal()}
-                className="bg-[#D97706] hover:bg-[#C26405] active:scale-95 text-white font-bold py-1.5 px-3 rounded-lg text-xs transition-all flex items-center gap-1 cursor-pointer shadow-xs"
-                title="Vytvořit zcela nový recept"
-              >
-                <Plus className="h-3.5 w-3.5 stroke-[3]" />
-                <span>Nový recept</span>
-              </button>
-              )}
-            </div>
-
-            {/* Kolonka: Hlavní vyhledávání */}
-            <div className="space-y-1">
-              <label htmlFor="search-main" className="block text-[10px] font-bold text-[#1B4332] uppercase tracking-wider pl-1">
-                Hledat v receptech
-              </label>
-              <div className="relative">
-                <span className="absolute inset-y-0 left-0 flex items-center pl-3 pointer-events-none text-[#9A9A8C]">
-                  <Search className="h-4 w-4" />
-                </span>
-                <input
-                  id="search-main"
-                  type="text"
-                  value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="Hledat (např. svickova, bucek, gulas...)"
-                  className="w-full pl-9 pr-8 py-2 text-sm bg-white border border-[#E8E8E1] rounded-lg focus:outline-hidden focus:ring-1 focus:ring-[#1B4332] focus:border-[#1B4332] text-[#2C2C2C] placeholder-[#9A9A8C] shadow-xs"
-                />
-                {searchQuery && (
-                  <button
-                    type="button"
-                    onClick={() => setSearchQuery("")}
-                    className="absolute inset-y-0 right-0 flex items-center pr-2.5 text-[#9A9A8C] hover:text-[#1B4332] transition-colors cursor-pointer"
-                    title="Vymazat vyhledávání"
-                    aria-label="Vymazat vyhledávání"
-                  >
-                    <X className="h-4 w-4" />
-                  </button>
-                )}
-              </div>
-            </div>
-
-            {/* SIDEBAR TABS: CATEGORIES VS ALPHABETICAL VS DATE */}
-            <div className="grid grid-cols-3 gap-1 p-1 bg-[#F5F5F0] rounded-xl border border-[#E8E8E1] mt-1">
-              <button
-                type="button"
-                onClick={() => setSidebarViewMode("druh")}
-                className={`text-[11px] py-1.5 px-1.5 rounded-lg font-bold transition-all cursor-pointer text-center flex items-center justify-center ${
-                  sidebarViewMode === "druh"
-                    ? "bg-[#1B4332] text-white shadow-xs"
-                    : "text-[#5C5C50] hover:text-[#1B4332] hover:bg-white/40"
-                }`}
-              >
-                <span>Podle druhu</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setSidebarViewMode("abeceda")}
-                className={`text-[11px] py-1.5 px-1.5 rounded-lg font-bold transition-all cursor-pointer text-center flex items-center justify-center ${
-                  sidebarViewMode === "abeceda"
-                    ? "bg-[#1B4332] text-white shadow-xs"
-                    : "text-[#5C5C50] hover:text-[#1B4332] hover:bg-white/40"
-                }`}
-              >
-                <span>Podle abecedy</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setSidebarViewMode("datum")}
-                className={`text-[11px] py-1.5 px-1.5 rounded-lg font-bold transition-all cursor-pointer text-center flex items-center justify-center ${
-                  sidebarViewMode === "datum"
-                    ? "bg-[#1B4332] text-white shadow-xs"
-                    : "text-[#5C5C50] hover:text-[#1B4332] hover:bg-white/40"
-                }`}
-              >
-                <span>Podle data</span>
-              </button>
-            </div>
-
-            {sidebarViewMode === "datum" && (
-              <div className="grid grid-cols-2 gap-1 p-1 bg-white rounded-xl border border-[#E8E8E1]">
-                <button
-                  type="button"
-                  onClick={() => setDateSortOrder("desc")}
-                  className={`text-[11px] py-1 px-2 rounded-lg font-bold transition-all cursor-pointer flex items-center justify-center gap-1 ${
-                    dateSortOrder === "desc"
-                      ? "bg-[#D97706] text-white shadow-2xs"
-                      : "text-[#5C5C50] hover:text-[#1B4332] hover:bg-[#F5F5F0]"
-                  }`}
-                >
-                  <ChevronDown className="h-3.5 w-3.5" />
-                  <span>Nejnovější (sestupně)</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setDateSortOrder("asc")}
-                  className={`text-[11px] py-1 px-2 rounded-lg font-bold transition-all cursor-pointer flex items-center justify-center gap-1 ${
-                    dateSortOrder === "asc"
-                      ? "bg-[#D97706] text-white shadow-2xs"
-                      : "text-[#5C5C50] hover:text-[#1B4332] hover:bg-[#F5F5F0]"
-                  }`}
-                >
-                  <ChevronUp className="h-3.5 w-3.5" />
-                  <span>Nejstarší (vzestupně)</span>
-                </button>
-              </div>
-            )}
-          </div>
-
-          {/* HISTORICAL & DEFAULT RECIPES LIST WITH ALPHABETICAL ACCORDIONS */}
-          <div className="flex-1 overflow-y-auto p-4 space-y-3">
-            {/* AI Generation Link directly in Sidebar */}
-
-            <div className="flex items-center justify-between text-[10px] uppercase tracking-widest text-[#9A9A8C] font-bold px-1 mb-1">
-              <div className="flex items-center gap-1.5">
-                <History className="h-3.5 w-3.5" />
-                <span>Recepty ({filteredRecipes.length})</span>
-              </div>
-              {searchQuery && (
-                <button 
-                  onClick={() => setSearchQuery("")}
-                  className="text-[10px] text-[#D97706] hover:underline font-bold"
-                >
-                  Vymazat filtry
-                </button>
-              )}
-            </div>
-
-            {filteredRecipes.length === 0 ? (
-              <div className="text-center py-8 px-4 text-[#9A9A8C] bg-[#FDFCF7] rounded-xl border border-dashed border-[#E8E8E1]">
-                <p className="text-sm font-medium">Nebyly nalezeny žádné recepty.</p>
-                <button 
-                  onClick={() => setSearchQuery("")}
-                  className="mt-2 text-xs text-[#D97706] hover:underline font-semibold"
-                >
-                  Zrušit filtry
-                </button>
-              </div>
-            ) : (() => {
-              if (sidebarViewMode === "druh") {
-                // Group recipes by getRecipeCategory
-                const grouped: Record<string, Recipe[]> = {};
-                filteredRecipes.forEach(recipe => {
-                  const cat = getRecipeCategory(recipe);
-                  if (!grouped[cat]) {
-                    grouped[cat] = [];
-                  }
-                  grouped[cat].push(recipe);
-                });
-
-                // Sort categories
-                const categories = Object.keys(grouped).sort((a, b) => a.localeCompare(b, "cs"));
-
-                return (
-                  <div className="space-y-3">
-                    {categories.map(category => {
-                      const recs = grouped[category];
-                      const isSearching = Boolean(searchQuery.trim());
-                      const sortedRecs = [...recs].sort((a, b) => {
-                        if (isSearching) {
-                          const normQ = normalizeSearchText(searchQuery);
-                          const tokens = normQ.split(" ").filter(Boolean);
-                          const scoreA = getRecipeSearchScore(a, tokens, normQ);
-                          const scoreB = getRecipeSearchScore(b, tokens, normQ);
-                          if (scoreA !== scoreB) {
-                            return scoreB - scoreA;
-                          }
-                        }
-                        return a.title.localeCompare(b.title, "cs");
-                      });
-                      const isCollapsed = isSearching ? false : (collapsedCategories[category] === true);
-
-                      return (
-                        <div key={category} className="space-y-1 bg-[#FDFCF7]/40 border border-[#E8E8E1]/40 rounded-xl p-1.5">
-                          <button
-                            onClick={() => {
-                              setCollapsedCategories(prev => ({
-                                ...prev,
-                                [category]: !prev[category]
-                              }));
-                            }}
-                            className="w-full flex items-center justify-between py-1.5 px-2 hover:bg-[#F5F5F0] rounded-lg transition-colors text-left font-sans font-bold text-sm text-[#1B4332]"
-                          >
-                            <div className="flex items-center gap-1.5 min-w-0">
-                              <span className="text-base leading-none shrink-0">
-                                {getCategoryEmoji(category)}
-                              </span>
-                              <span className="truncate">{category}</span>
-                              <span className="text-[11px] font-sans text-white font-bold bg-[#2D6A4F] px-1.5 py-0.5 rounded-full shrink-0">
-                                {sortedRecs.length}
-                              </span>
-                            </div>
-                            <div className="text-[#9A9A8C]">
-                              {isCollapsed ? (
-                                <ChevronRight className="h-4 w-4" />
-                              ) : (
-                                <ChevronDown className="h-4 w-4" />
-                              )}
-                            </div>
-                          </button>
-
-                          {!isCollapsed && (
-                            <div className="space-y-1 pt-1 pl-1 pr-1">
-                              {sortedRecs.map((recipe) => {
-                                const isSelected = selectedRecipe?.id === recipe.id;
-                                return (
-                                  <div
-                                    key={recipe.id}
-                                    onClick={() => {
-                                      navigateToRecipe(recipe);
-                                      window.scrollTo({ top: document.getElementById('main-area')?.offsetTop || 0, behavior: 'smooth' });
-                                    }}
-                                    className={`group relative py-1.5 px-2.5 rounded-md border transition-all duration-200 cursor-pointer ${
-                                      isSelected
-                                        ? "bg-[#F0F4F1] border-[#2D6A4F] shadow-sm"
-                                        : "bg-white border-[#E8E8E1] hover:bg-[#FDFCF7]"
-                                    }`}
-                                  >
-                                    <div className="flex flex-col justify-center min-h-[1.75rem] pr-6">
-                                      <h3 className={`font-semibold text-sm line-clamp-2 transition-colors leading-snug ${
-                                        isSelected ? "text-[#1B4332]" : "text-slate-900 group-hover:text-[#1B4332]"
-                                      }`}>
-                                        {recipe.title}
-                                      </h3>
-                                    </div>
-
-                                    {!isReadOnly && isAdmin && (<button
-                                      id={`btn-delete-recipe-chrono-${recipe.id}`}
-                                      onClick={(e) => {
-                                        e.stopPropagation();
-                                        handleDeleteRecipe(recipe.id, e);
-                                      }}
-                                      className="absolute right-1.5 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded opacity-100 lg:opacity-0 lg:group-hover:opacity-100 transition-all cursor-pointer"
-                                      title="Smazat recept"
-                                    >
-                                      <Trash2 className="h-3.5 w-3.5" />
-                                    </button>)}
-                                  </div>
-                                );
-                              })}
-                            </div>
-                          )}
-                        </div>
-                      );
-                    })}
-                  </div>
-                );
-              } else if (sidebarViewMode === "abeceda") {
-                // Alphabetical Mode
-                const grouped: Record<string, Recipe[]> = {};
-                filteredRecipes.forEach(recipe => {
-                  const firstChar = recipe.title.trim().charAt(0).toUpperCase();
-                  const groupKey = firstChar || "#";
-                  if (!grouped[groupKey]) {
-                    grouped[groupKey] = [];
-                  }
-                  grouped[groupKey].push(recipe);
-                });
-
-                const letters = Object.keys(grouped).sort((a, b) => a.localeCompare(b, "cs"));
-
-                return (
-                  <div className="space-y-3">
-                    {letters.map(letter => {
-                      const recs = grouped[letter];
-                      const isSearching = Boolean(searchQuery.trim());
-                      const sortedRecs = [...recs].sort((a, b) => {
-                        if (isSearching) {
-                          const normQ = normalizeSearchText(searchQuery);
-                          const tokens = normQ.split(" ").filter(Boolean);
-                          const scoreA = getRecipeSearchScore(a, tokens, normQ);
-                          const scoreB = getRecipeSearchScore(b, tokens, normQ);
-                          if (scoreA !== scoreB) {
-                            return scoreB - scoreA;
-                          }
-                        }
-                        return a.title.localeCompare(b.title, "cs");
-                      });
-                      const isCollapsed = isSearching ? false : (collapsedAlphabet[letter] === true);
-
-                      return (
-                        <div key={letter} className="space-y-1 bg-[#FDFCF7]/40 border border-[#E8E8E1]/40 rounded-xl p-1.5">
-                          <button
-                            onClick={() => {
-                              setCollapsedAlphabet(prev => ({
-                                ...prev,
-                                [letter]: !prev[letter]
-                              }));
-                            }}
-                            className="w-full flex items-center justify-between py-1.5 px-2 hover:bg-[#F5F5F0] rounded-lg transition-colors text-left font-sans font-bold text-sm text-[#1B4332]"
-                          >
-                            <div className="flex items-center gap-2 min-w-0">
-                              <span className="w-5 h-5 flex items-center justify-center font-extrabold text-[11px] bg-[#1B4332] text-white rounded-md shrink-0">
-                                {letter}
-                              </span>
-                              <span className="truncate">Recepty od "{letter}"</span>
-                              <span className="text-[11px] font-sans text-white font-bold bg-[#2D6A4F] px-1.5 py-0.5 rounded-full shrink-0">
-                                {sortedRecs.length}
-                              </span>
-                            </div>
-                            <div className="text-[#9A9A8C]">
-                              {isCollapsed ? (
-                                <ChevronRight className="h-4 w-4" />
-                              ) : (
-                                <ChevronDown className="h-4 w-4" />
-                              )}
-                            </div>
-                          </button>
-
-                          {!isCollapsed && (
-                            <div className="space-y-1 pt-1 pl-1 pr-1">
-                              {sortedRecs.map((recipe) => {
-                                const isSelected = selectedRecipe?.id === recipe.id;
-                                return (
-                                  <div
-                                    key={recipe.id}
-                                    onClick={() => {
-                                      navigateToRecipe(recipe);
-                                      window.scrollTo({ top: document.getElementById('main-area')?.offsetTop || 0, behavior: 'smooth' });
-                                    }}
-                                    className={`group relative py-1.5 px-2.5 rounded-md border transition-all duration-200 cursor-pointer ${
-                                      isSelected
-                                        ? "bg-[#F0F4F1] border-[#2D6A4F] shadow-sm"
-                                        : "bg-white border-[#E8E8E1] hover:bg-[#FDFCF7]"
-                                    }`}
-                                  >
-                                    <div className="flex flex-col justify-center min-h-[1.75rem] pr-6">
-                                      <h3 className={`font-semibold text-sm line-clamp-2 transition-colors leading-snug ${
-                                        isSelected ? "text-[#1B4332]" : "text-slate-900 group-hover:text-[#1B4332]"
-                                      }`}>
-                                        {recipe.title}
-                                      </h3>
-                                    </div>
-
-                                    {!isReadOnly && isAdmin && (<button
-                                      id={`btn-delete-recipe-alpha-${recipe.id}`}
-                                      onClick={(e) => {
-                                        e.stopPropagation();
-                                        handleDeleteRecipe(recipe.id, e);
-                                      }}
-                                      className="absolute right-1.5 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded opacity-100 lg:opacity-0 lg:group-hover:opacity-100 transition-all cursor-pointer"
-                                      title="Smazat recept"
-                                    >
-                                      <Trash2 className="h-3.5 w-3.5" />
-                                    </button>)}
-                                  </div>
-                                );
-                              })}
-                            </div>
-                          )}
-                        </div>
-                      );
-                    })}
-                  </div>
-                );
-              } else {
-                // Date Inserted Mode (ascending or descending)
-                const isSearching = Boolean(searchQuery.trim());
-                const sortedByDate = [...filteredRecipes].sort((a, b) => {
-                  if (isSearching) {
-                    const normQ = normalizeSearchText(searchQuery);
-                    const tokens = normQ.split(" ").filter(Boolean);
-                    const scoreA = getRecipeSearchScore(a, tokens, normQ);
-                    const scoreB = getRecipeSearchScore(b, tokens, normQ);
-                    if (scoreA !== scoreB) {
-                      return scoreB - scoreA;
-                    }
-                  }
-                  const timeA = getRecipeInsertedTimestamp(a);
-                  const timeB = getRecipeInsertedTimestamp(b);
-                  if (timeA !== timeB) {
-                    return dateSortOrder === "desc" ? timeB - timeA : timeA - timeB;
-                  }
-                  return a.title.localeCompare(b.title, "cs");
-                });
-
-                return (
-                  <div className="space-y-1.5">
-                    {sortedByDate.map((recipe) => {
-                      const isSelected = selectedRecipe?.id === recipe.id;
-                      const ts = getRecipeInsertedTimestamp(recipe);
-                      return (
-                        <div
-                          key={recipe.id}
-                          onClick={() => {
-                            navigateToRecipe(recipe);
-                            window.scrollTo({ top: document.getElementById('main-area')?.offsetTop || 0, behavior: 'smooth' });
-                          }}
-                          className={`group relative py-2 px-2.5 rounded-lg border transition-all duration-200 cursor-pointer ${
-                            isSelected
-                              ? "bg-[#F0F4F1] border-[#2D6A4F] shadow-sm"
-                              : "bg-white border-[#E8E8E1] hover:bg-[#FDFCF7]"
-                          }`}
-                        >
-                          <div className="flex flex-col justify-center min-h-[1.75rem] pr-6">
-                            <h3 className={`font-semibold text-sm line-clamp-2 transition-colors leading-snug ${
-                              isSelected ? "text-[#1B4332]" : "text-slate-900 group-hover:text-[#1B4332]"
-                            }`}>
-                              {recipe.title}
-                            </h3>
-                            <span className="text-[10px] text-[#7A7A70] font-medium mt-0.5">
-                              {formatRecipeShortDate(ts)} • {getRecipeCategory(recipe)}
-                            </span>
-                          </div>
-
-                          {!isReadOnly && isAdmin && (
-                            <button
-                              id={`btn-delete-recipe-date-${recipe.id}`}
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                handleDeleteRecipe(recipe.id, e);
-                              }}
-                              className="absolute right-1.5 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded opacity-100 lg:opacity-0 lg:group-hover:opacity-100 transition-all cursor-pointer"
-                              title="Smazat recept"
-                            >
-                              <Trash2 className="h-3.5 w-3.5" />
-                            </button>
-                          )}
-                        </div>
-                      );
-                    })}
-                  </div>
-                );
-              }
-            })()}
-          </div>
-
-          {/* SIDEBAR FOOTER METRICS INFO */}
-          {!isAdmin && (
-            <div className="p-4 bg-[#F5F5F0] border-t border-[#E8E8E1] text-xs text-[#5C5C50] flex flex-col gap-1.5">
-              <span className="font-semibold text-[10px] text-[#1B4332] uppercase tracking-wider">Záloha receptů:</span>
-              <button
-                type="button"
-                onClick={handleExportBackup}
-                className="w-full px-2.5 py-1.5 bg-white hover:bg-[#FDFCF7] border border-[#E8E8E1] rounded-md text-[10px] font-bold text-slate-700 hover:text-[#1B4332] flex items-center justify-center gap-1.5 transition-all cursor-pointer shadow-xs"
-                title="Stáhnout zálohu všech receptů jako JSON soubor"
-              >
-                <Download className="h-3 w-3 text-emerald-700 font-bold" />
-                <span>Exportovat zálohu (JSON)</span>
-              </button>
-            </div>
-          )}
-        </aside>
-
+      <div className="flex-1 max-w-[1600px] w-full mx-auto flex flex-col gap-0 relative min-h-[calc(100dvh-3.5rem)] print:h-auto print:overflow-visible">
         {/* MAIN WORKSPACE REGION */}
-        <main id="main-area" className={`flex-1 bg-[#FDFCF7]/50 p-2.5 sm:p-4 md:p-6 print:overflow-visible print:h-auto ${
-          selectedRecipe 
-            ? "block" 
-            : mobileActiveTab === "home" 
-              ? "block" 
-              : "hidden md:block"
-        }`}>
+        <main id="main-area" className="flex-1 w-full bg-[#FDFCF7]/50 p-2.5 sm:p-4 md:p-6 print:overflow-visible print:h-auto">
           
           <AnimatePresence mode="wait">
             
@@ -6907,188 +6446,475 @@ ${separator}`;
               </motion.article>
             ) : (
               
-              /* 3. UNIVERSAL HOME SCREEN (DOMOVSKÁ OBRAZOVKA) */
+              /* 3. UNIVERSAL HOME SCREEN (SEZNAM RECEPTŮ A VYHLEDÁVÁNÍ) */
               <motion.div
-                key="input-portal"
-                initial={{ opacity: 0, y: 15 }}
+                key="recipe-list-home"
+                initial={{ opacity: 0, y: 12 }}
                 animate={{ opacity: 1, y: 0 }}
-                exit={{ opacity: 0, y: -15 }}
+                exit={{ opacity: 0, y: -12 }}
                 transition={{ duration: 0.2 }}
-                className="max-w-3xl mx-auto space-y-8 pb-10"
+                className="max-w-5xl mx-auto space-y-5 pb-10"
               >
-                {/* HERO WELCOME BANNER & DESCRIPTION */}
-                <div className="bg-white border border-[#E8E8E1] rounded-2xl p-8 sm:p-10 text-center space-y-6 shadow-sm max-w-2xl mx-auto my-4 relative overflow-hidden">
-                  <div className="absolute top-0 left-0 w-full h-1.5 bg-gradient-to-r from-emerald-600 via-amber-500 to-emerald-700" />
-                  
-                  <div className="mx-auto w-18 h-18 bg-emerald-50 rounded-full flex items-center justify-center text-[#2D6A4F] border border-emerald-100/60 shadow-xs">
-                    <ChefHat className="w-10 h-10 animate-bounce-subtle" />
+                {/* HORNÍ KARTA VYHLEDÁVÁNÍ A OVLÁDÁNÍ */}
+                <div className="bg-white border border-[#E8E8E1] rounded-2xl p-4 sm:p-5 shadow-xs space-y-3.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2.5">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <BookOpen className="h-5 w-5 text-[#1B4332] shrink-0" />
+                      <h2 className="font-serif italic font-bold text-lg sm:text-xl text-[#1B4332] leading-tight">
+                        Recepty
+                      </h2>
+                      <span className="text-xs font-sans font-bold bg-[#F0F4F1] text-[#2D6A4F] border border-[#2D6A4F]/20 px-2.5 py-0.5 rounded-full shrink-0">
+                        {searchQuery.trim() ? `${filteredRecipes.length} z ${recipes.length}` : recipes.length}
+                      </span>
+                    </div>
+
+                    {!isReadOnly && isAdmin && (
+                      <div className="flex items-center gap-2 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => navigateToAddRecipeModal(true, "manual")}
+                          className="hidden sm:flex bg-white hover:bg-[#F5F5F0] text-[#1B4332] border border-[#2D6A4F]/30 font-bold py-1.5 px-3 rounded-xl text-xs transition-all items-center gap-1.5 cursor-pointer shadow-2xs"
+                          title="Ručně vložit nový recept"
+                        >
+                          <ChefHat className="h-3.5 w-3.5 text-[#D97706]" />
+                          <span>Ruční vložení</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => navigateToAddRecipeModal(true, "ai")}
+                          className="bg-[#D97706] hover:bg-[#C26405] active:scale-95 text-white font-bold py-1.5 px-3.5 rounded-xl text-xs sm:text-sm transition-all flex items-center gap-1.5 cursor-pointer shadow-xs"
+                          title="Vytvořit zcela nový recept"
+                        >
+                          <Plus className="h-4 w-4 stroke-[3]" />
+                          <span>Nový recept</span>
+                        </button>
+                      </div>
+                    )}
                   </div>
-                  
-                  <div className="space-y-4">
-                    <span className="inline-block text-[10px] font-bold tracking-widest uppercase bg-emerald-100 text-emerald-800 px-3 py-1 rounded-full">
-                      Vědecky ověřené kulinářské umění
+
+                  {/* Vyhledávací pole */}
+                  <div className="relative">
+                    <label htmlFor="search-main" className="sr-only">
+                      Hledat v receptech
+                    </label>
+                    <span className="absolute inset-y-0 left-0 flex items-center pl-3.5 pointer-events-none text-[#9A9A8C]">
+                      <Search className="h-4.5 w-4.5" />
                     </span>
-                    <h3 className="font-serif italic font-extrabold text-3xl text-[#1B4332] tracking-tight">
-                      Vítejte v AI Kuchařce
-                    </h3>
-                    <p className="text-sm text-[#4A4A40] leading-relaxed font-semibold max-w-lg mx-auto">
-                      Váš inteligentní kulinářský asistent, který propojuje moderní vědu (Food Science) s poctivou, 100% přírodní domácí kuchyní.
-                    </p>
-                    <div className="text-xs text-slate-500 leading-relaxed max-w-xl mx-auto space-y-3 pt-2 text-justify sm:text-center">
-                      <p>
-                        <strong>AI Kuchařka</strong> slouží k precizní úpravě a optimalizaci receptů. 
-                        Na rozdíl od běžných receptářů, každý pokrm zde prochází přísným rozborem kulinářské chemie a fyziky. 
-                        Zásadně se vyhýbáme jakékoli průmyslové chemii, polotovarům či konzervantům.
-                      </p>
-                      <p>
-                        Každý krok postupu je navržen tak, aby byl maximálně srozumitelný. Ingredience jsou propočítávány 
-                        v reálném čase a jejich přesné gramáže, objemy či kusy vidíte <strong>přímo v textu konkrétního kroku</strong>, 
-                        takže nemusíte neustále přebíhat očima nahoru k seznamu surovin.
-                      </p>
-                    </div>
-                  </div>
-                </div>
-
-                {/* METODIKA STABILNÍHO VAŘENÍ (PĚT PILÍŘŮ AI KUCHAŘKY) */}
-                <div className="bg-white border border-[#E8E8E1] rounded-2xl p-6 sm:p-8 space-y-5 shadow-xs">
-                  <div className="space-y-1.5">
-                    <h4 className="font-serif italic font-bold text-xl text-[#1B4332] flex items-center gap-2">
-                      <Globe className="h-5.5 w-5.5 text-[#D97706]" />
-                      <span>Jak to funguje? (Pět pilířů technologie)</span>
-                    </h4>
-                    <p className="text-xs text-[#5C5C50] leading-relaxed font-medium">
-                      Prostřednictvím umělé inteligence prochází každý recept komplexní syntézou, která garantuje úspěch bez ohledu na úroveň vašich zkušeností:
-                    </p>
-                  </div>
-                  
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                    <div className="bg-[#FDFCF7] p-4.5 rounded-xl border border-[#E8E8E1] space-y-1.5">
-                      <div className="flex items-center gap-2 text-xs font-bold text-[#1B4332] font-serif">
-                        <span className="bg-[#1B4332] text-white w-5.5 h-5.5 rounded-full flex items-center justify-center text-[11px] shrink-0">1</span>
-                        <span>Food Science (Chemie jídla)</span>
-                      </div>
-                      <p className="text-[11px] text-[#5C5C50] leading-relaxed">
-                        Propočítává přesné fyzikální teploty pro optimální rozklad kolagenu v mase a želatinizaci škrobů v omáčkách. Výsledkem je dokonale šťavnaté jídlo.
-                      </p>
-                    </div>
-
-                    <div className="bg-[#FDFCF7] p-4.5 rounded-xl border border-[#E8E8E1] space-y-1.5">
-                      <div className="flex items-center gap-2 text-xs font-bold text-[#1B4332] font-serif">
-                        <span className="bg-[#1B4332] text-white w-5.5 h-5.5 rounded-full flex items-center justify-center text-[11px] shrink-0">2</span>
-                        <span>Culinary Masterclass (Praxe)</span>
-                      </div>
-                      <p className="text-[11px] text-[#5C5C50] leading-relaxed">
-                        Převádí složité techniky z michelinských restaurací do jednoduchých a snadno popsatelných manuálních úkonů pro domácí kuchyni.
-                      </p>
-                    </div>
-
-                    <div className="bg-[#FDFCF7] p-4.5 rounded-xl border border-[#E8E8E1] space-y-1.5">
-                      <div className="flex items-center gap-2 text-xs font-bold text-[#1B4332] font-serif">
-                        <span className="bg-[#1B4332] text-white w-5.5 h-5.5 rounded-full flex items-center justify-center text-[11px] shrink-0">3</span>
-                        <span>Analýza chuťových poměrů (Data)</span>
-                      </div>
-                      <p className="text-[11px] text-[#5C5C50] leading-relaxed">
-                        Porovnává a ladí poměry koření, solí a kyselin na základě tisíců úspěšných gastronomických receptur pro plnou, hlubokou chuť.
-                      </p>
-                    </div>
-
-                    <div className="bg-[#FDFCF7] p-4.5 rounded-xl border border-[#E8E8E1] space-y-1.5">
-                      <div className="flex items-center gap-2 text-xs font-bold text-[#1B4332] font-serif">
-                        <span className="bg-[#1B4332] text-white w-5.5 h-5.5 rounded-full flex items-center justify-center text-[11px] shrink-0">4</span>
-                        <span>Eliminace chyb amatérů (Prevence)</span>
-                      </div>
-                      <p className="text-[11px] text-[#5C5C50] leading-relaxed">
-                        Identifikuje kritické body, na kterých lidé nejčastěji pohoří (např. sražení omáčky, vysušení drůbeže) a předchází jim jasným varováním.
-                      </p>
-                    </div>
-
-                    <div className="bg-[#FDFCF7] p-4.5 rounded-xl border border-[#E8E8E1] space-y-1.5 md:col-span-2">
-                      <div className="flex items-center gap-2 text-xs font-bold text-[#1B4332] font-serif">
-                        <span className="bg-[#1B4332] text-white w-5.5 h-5.5 rounded-full flex items-center justify-center text-[11px] shrink-0">5</span>
-                        <span>Optimalizace moderních spotřebičů</span>
-                      </div>
-                      <p className="text-[11px] text-[#5C5C50] leading-relaxed">
-                        Přizpůsobuje receptury pro horkovzdušné fritézy, domácí pekárny, pomalé hrnce a roboty (Thermomix), čímž ušetří spoustu času i energie.
-                      </p>
-                    </div>
-                  </div>
-                </div>
-
-                {/* RYCHLÝ PRŮVODCE PRO UŽIVATELE */}
-                <div className="bg-white border border-[#E8E8E1] rounded-2xl p-6 sm:p-8 space-y-5 shadow-xs">
-                  <h4 className="font-serif italic font-bold text-xl text-[#1B4332] flex items-center gap-2">
-                    <Sparkles className="h-5.5 w-5.5 text-emerald-600" />
-                    <span>Průvodce: Jak pracovat s kuchařkou?</span>
-                  </h4>
-                  
-                  <div className="grid grid-cols-1 md:grid-cols-3 gap-4 text-left">
-                    <div className="p-4 bg-[#FDFCF7] border border-[#E8E8E1] rounded-xl space-y-1">
-                      <span className="block text-[10px] text-[#9A9A8C] uppercase font-black tracking-widest">Krok 1</span>
-                      <span className="font-serif font-bold text-sm text-[#1B4332] block">Vyberte si pokrm</span>
-                      <p className="text-xs text-[#5C5C50] leading-relaxed mt-1">
-                        V levém menu najdete přehledný seznam receptů rozdělených do kategorií. Klikněte na jakýkoli recept pro okamžité zobrazení detailů.
-                      </p>
-                    </div>
-
-                    <div className="p-4 bg-[#FDFCF7] border border-[#E8E8E1] rounded-xl space-y-1">
-                      <span className="block text-[10px] text-[#9A9A8C] uppercase font-black tracking-widest">Krok 2</span>
-                      <span className="font-serif font-bold text-sm text-[#1B4332] block">Upravte počet porcí</span>
-                      <p className="text-xs text-[#5C5C50] leading-relaxed mt-1">
-                        V detailu receptu můžete dynamicky měnit počet porcí. Všechny suroviny se bleskově přepočítají v seznamu i přímo v postupu přípravy.
-                      </p>
-                    </div>
-
-                    <div className="p-4 bg-[#FDFCF7] border border-[#E8E8E1] rounded-xl space-y-1">
-                      <span className="block text-[10px] text-[#9A9A8C] uppercase font-black tracking-widest">Krok 3</span>
-                      <span className="font-serif font-bold text-sm text-[#1B4332] block">Vytiskněte nebo sdílejte</span>
-                      <p className="text-xs text-[#5C5C50] leading-relaxed mt-1">
-                        Využijte tlačítko tisku pro zobrazení čisté tiskové šablony k vaření bez otisků prstů na displeji, nebo exportujte celý recept jako text.
-                      </p>
-                    </div>
-                  </div>
-                </div>
-
-                {/* ZÓNA PRO ADMINISTRÁTORY (TVORBA NOVÝCH RECEPTŮ) */}
-                {isAdmin ? (
-                  <div className="bg-gradient-to-r from-[#F0F4F1] to-[#FDFCF7] border border-[#2D6A4F]/25 rounded-2xl p-6 sm:p-7 shadow-xs space-y-4 animate-fade-in">
-                    <div className="flex flex-col sm:flex-row gap-4 items-start sm:items-center justify-between">
-                      <div className="flex items-start sm:items-center gap-3.5">
-                        <div className="p-3 bg-[#1B4332] rounded-xl text-white shrink-0 shadow-xs">
-                          <MessageSquare className="h-6 w-6 text-amber-300" />
-                        </div>
-                        <div className="space-y-1">
-                          <h3 className="font-serif italic font-bold text-lg text-[#1B4332] leading-snug">
-                            Administrátorský panel tvorby
-                          </h3>
-                          <p className="text-xs text-[#4A4A40] leading-relaxed max-w-xl">
-                            Jste přihlášeni jako Administrátor. Spusťte interaktivní Gemini Chat podle 5 pilířů (můžete psát, vyfotit recept mobilem/tabletem či nahrát soubor) a po kontrole návrh jedním kliknutím uložte do databáze.
-                          </p>
-                        </div>
-                      </div>
-                    </div>
-
-                    <div className="flex flex-wrap gap-3 pt-1">
+                    <input
+                      id="search-main"
+                      type="text"
+                      value={searchQuery}
+                      onChange={(e) => setSearchQuery(e.target.value)}
+                      placeholder="Hledat recept nebo surovinu (např. svíčková, bůček, guláš...)"
+                      className="w-full pl-10 pr-10 py-2.5 sm:py-3 text-sm sm:text-base bg-[#FDFCF7] focus:bg-white border border-[#E8E8E1] rounded-xl focus:outline-hidden focus:ring-2 focus:ring-[#1B4332]/20 focus:border-[#1B4332] text-[#2C2C2C] placeholder-[#9A9A8C] shadow-xs transition-colors"
+                    />
+                    {searchQuery && (
                       <button
                         type="button"
-                        onClick={() => navigateToAddRecipeModal(true, "ai")}
-                        className="bg-[#D97706] hover:bg-[#C26405] active:scale-[0.99] text-white font-bold py-3 px-5 rounded-xl shadow-sm hover:shadow-md transition-all flex items-center gap-2 cursor-pointer text-xs sm:text-sm"
+                        onClick={() => setSearchQuery("")}
+                        className="absolute inset-y-0 right-0 flex items-center pr-3 text-[#9A9A8C] hover:text-[#1B4332] transition-colors cursor-pointer"
+                        title="Vymazat vyhledávání"
+                        aria-label="Vymazat vyhledávání"
                       >
-                        <MessageSquare className="h-4 w-4" />
-                        <span>Otevřít Gemini Chat (5 pilířů)</span>
+                        <X className="h-4.5 w-4.5" />
                       </button>
+                    )}
+                  </div>
 
+                  {/* Přepínač zobrazení: Podle druhu / Podle abecedy / Podle data */}
+                  <div className="grid grid-cols-3 gap-1 p-1 bg-[#F5F5F0] rounded-xl border border-[#E8E8E1]">
+                    <button
+                      type="button"
+                      onClick={() => setSidebarViewMode("druh")}
+                      className={`text-xs py-2 px-2 rounded-lg font-bold transition-all cursor-pointer text-center flex items-center justify-center ${
+                        sidebarViewMode === "druh"
+                          ? "bg-[#1B4332] text-white shadow-xs"
+                          : "text-[#5C5C50] hover:text-[#1B4332] hover:bg-white/60"
+                      }`}
+                    >
+                      <span>Podle druhu</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setSidebarViewMode("abeceda")}
+                      className={`text-xs py-2 px-2 rounded-lg font-bold transition-all cursor-pointer text-center flex items-center justify-center ${
+                        sidebarViewMode === "abeceda"
+                          ? "bg-[#1B4332] text-white shadow-xs"
+                          : "text-[#5C5C50] hover:text-[#1B4332] hover:bg-white/60"
+                      }`}
+                    >
+                      <span>Podle abecedy</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setSidebarViewMode("datum")}
+                      className={`text-xs py-2 px-2 rounded-lg font-bold transition-all cursor-pointer text-center flex items-center justify-center ${
+                        sidebarViewMode === "datum"
+                          ? "bg-[#1B4332] text-white shadow-xs"
+                          : "text-[#5C5C50] hover:text-[#1B4332] hover:bg-white/60"
+                      }`}
+                    >
+                      <span>Podle data</span>
+                    </button>
+                  </div>
+
+                  {sidebarViewMode === "datum" && (
+                    <div className="grid grid-cols-2 gap-1 p-1 bg-[#FDFCF7] rounded-xl border border-[#E8E8E1]">
                       <button
                         type="button"
-                        onClick={() => navigateToAddRecipeModal(true, "manual")}
-                        className="bg-white hover:bg-[#F5F5F0] text-[#1B4332] border border-[#2D6A4F]/30 font-bold py-3 px-5 rounded-xl shadow-2xs transition-all flex items-center gap-2 cursor-pointer text-xs sm:text-sm"
+                        onClick={() => setDateSortOrder("desc")}
+                        className={`text-xs py-1.5 px-2 rounded-lg font-bold transition-all cursor-pointer flex items-center justify-center gap-1 ${
+                          dateSortOrder === "desc"
+                            ? "bg-[#D97706] text-white shadow-2xs"
+                            : "text-[#5C5C50] hover:text-[#1B4332] hover:bg-[#F5F5F0]"
+                        }`}
                       >
-                        <ChefHat className="h-4 w-4 text-[#D97706]" />
-                        <span>Ruční vložení receptu</span>
+                        <ChevronDown className="h-3.5 w-3.5" />
+                        <span>Nejnovější (sestupně)</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setDateSortOrder("asc")}
+                        className={`text-xs py-1.5 px-2 rounded-lg font-bold transition-all cursor-pointer flex items-center justify-center gap-1 ${
+                          dateSortOrder === "asc"
+                            ? "bg-[#D97706] text-white shadow-2xs"
+                            : "text-[#5C5C50] hover:text-[#1B4332] hover:bg-[#F5F5F0]"
+                        }`}
+                      >
+                        <ChevronUp className="h-3.5 w-3.5" />
+                        <span>Nejstarší (vzestupně)</span>
                       </button>
                     </div>
-                  </div>
-                ) : null}
+                  )}
 
+                  {searchQuery.trim() && (
+                    <div className="flex items-center justify-between text-xs text-[#5C5C50] px-1 pt-0.5">
+                      <span>
+                        Nalezeno <strong className="text-[#1B4332]">{filteredRecipes.length}</strong> receptů pro dotaz „{searchQuery.trim()}“
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setSearchQuery("")}
+                        className="text-xs text-[#D97706] hover:underline font-bold cursor-pointer"
+                      >
+                        Vymazat filtry
+                      </button>
+                    </div>
+                  )}
+                </div>
+
+                {/* SEZNAM RECEPTŮ */}
+                {filteredRecipes.length === 0 ? (
+                  <div className="text-center py-12 px-6 text-[#9A9A8C] bg-white rounded-2xl border border-dashed border-[#E8E8E1] shadow-2xs">
+                    <Search className="h-8 w-8 mx-auto mb-2 opacity-50" />
+                    <p className="text-sm font-semibold text-[#5C5C50]">Nebyly nalezeny žádné recepty.</p>
+                    <button
+                      type="button"
+                      onClick={() => setSearchQuery("")}
+                      className="mt-3 px-4 py-1.5 bg-[#F5F5F0] hover:bg-[#E8E8E1] text-[#D97706] rounded-xl text-xs font-bold transition-colors cursor-pointer"
+                    >
+                      Zrušit filtry
+                    </button>
+                  </div>
+                ) : (() => {
+                  if (sidebarViewMode === "druh") {
+                    const grouped: Record<string, Recipe[]> = {};
+                    filteredRecipes.forEach(recipe => {
+                      const cat = getRecipeCategory(recipe);
+                      if (!grouped[cat]) {
+                        grouped[cat] = [];
+                      }
+                      grouped[cat].push(recipe);
+                    });
+
+                    const categories = Object.keys(grouped).sort((a, b) => a.localeCompare(b, "cs"));
+
+                    return (
+                      <div className="space-y-4">
+                        {categories.map(category => {
+                          const recs = grouped[category];
+                          const isSearching = Boolean(searchQuery.trim());
+                          const sortedRecs = [...recs].sort((a, b) => {
+                            if (isSearching) {
+                              const normQ = normalizeSearchText(searchQuery);
+                              const tokens = normQ.split(" ").filter(Boolean);
+                              const scoreA = getRecipeSearchScore(a, tokens, normQ);
+                              const scoreB = getRecipeSearchScore(b, tokens, normQ);
+                              if (scoreA !== scoreB) {
+                                return scoreB - scoreA;
+                              }
+                            }
+                            return a.title.localeCompare(b.title, "cs");
+                          });
+                          const isCollapsed = isSearching ? false : (collapsedCategories[category] === true);
+
+                          return (
+                            <div key={category} className="bg-white border border-[#E8E8E1] rounded-2xl p-2.5 sm:p-3.5 shadow-xs space-y-1">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setCollapsedCategories(prev => ({
+                                    ...prev,
+                                    [category]: !prev[category]
+                                  }));
+                                }}
+                                className="w-full flex items-center justify-between py-1.5 px-2 hover:bg-[#F5F5F0] rounded-xl transition-colors text-left font-sans font-bold text-sm sm:text-base text-[#1B4332] cursor-pointer"
+                              >
+                                <div className="flex items-center gap-2 min-w-0">
+                                  <span className="text-lg leading-none shrink-0">
+                                    {getCategoryEmoji(category)}
+                                  </span>
+                                  <span className="truncate">{category}</span>
+                                  <span className="text-[11px] font-sans text-white font-bold bg-[#2D6A4F] px-2 py-0.5 rounded-full shrink-0">
+                                    {sortedRecs.length}
+                                  </span>
+                                </div>
+                                <div className="text-[#9A9A8C]">
+                                  {isCollapsed ? (
+                                    <ChevronRight className="h-4.5 w-4.5" />
+                                  ) : (
+                                    <ChevronDown className="h-4.5 w-4.5" />
+                                  )}
+                                </div>
+                              </button>
+
+                              {!isCollapsed && (
+                                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5 pt-2">
+                                  {sortedRecs.map((recipe) => (
+                                    <div
+                                      key={recipe.id}
+                                      onClick={() => {
+                                        navigateToRecipe(recipe);
+                                        window.scrollTo({ top: 0, behavior: "smooth" });
+                                      }}
+                                      className="group relative py-2.5 px-3 rounded-xl border bg-[#FDFCF7]/60 border-[#E8E8E1] hover:bg-[#F0F4F1] hover:border-[#2D6A4F]/50 hover:shadow-xs transition-all duration-200 cursor-pointer flex flex-col justify-center min-h-[3.25rem]"
+                                    >
+                                      <div className="pr-7">
+                                        <h3 className="font-semibold text-sm line-clamp-2 text-slate-900 group-hover:text-[#1B4332] transition-colors leading-snug">
+                                          {recipe.title}
+                                        </h3>
+                                        {recipe.cookingTime && (
+                                          <span className="mt-1 inline-flex items-center gap-1 text-[11px] text-[#7A7A70] font-medium">
+                                            <Clock className="h-3 w-3 shrink-0" />
+                                            <span>{recipe.cookingTime}</span>
+                                          </span>
+                                        )}
+                                      </div>
+
+                                      {!isReadOnly && isAdmin && (
+                                        <button
+                                          id={`btn-delete-recipe-chrono-${recipe.id}`}
+                                          type="button"
+                                          onClick={(e) => {
+                                            e.stopPropagation();
+                                            handleDeleteRecipe(recipe.id, e);
+                                          }}
+                                          className="absolute right-2 top-1/2 -translate-y-1/2 p-1.5 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded-lg opacity-100 lg:opacity-0 lg:group-hover:opacity-100 transition-all cursor-pointer"
+                                          title="Smazat recept"
+                                        >
+                                          <Trash2 className="h-3.5 w-3.5" />
+                                        </button>
+                                      )}
+                                    </div>
+                                  ))}
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    );
+                  } else if (sidebarViewMode === "abeceda") {
+                    const grouped: Record<string, Recipe[]> = {};
+                    filteredRecipes.forEach(recipe => {
+                      const firstChar = recipe.title.trim().charAt(0).toUpperCase();
+                      const groupKey = firstChar || "#";
+                      if (!grouped[groupKey]) {
+                        grouped[groupKey] = [];
+                      }
+                      grouped[groupKey].push(recipe);
+                    });
+
+                    const letters = Object.keys(grouped).sort((a, b) => a.localeCompare(b, "cs"));
+
+                    return (
+                      <div className="space-y-4">
+                        {letters.map(letter => {
+                          const recs = grouped[letter];
+                          const isSearching = Boolean(searchQuery.trim());
+                          const sortedRecs = [...recs].sort((a, b) => {
+                            if (isSearching) {
+                              const normQ = normalizeSearchText(searchQuery);
+                              const tokens = normQ.split(" ").filter(Boolean);
+                              const scoreA = getRecipeSearchScore(a, tokens, normQ);
+                              const scoreB = getRecipeSearchScore(b, tokens, normQ);
+                              if (scoreA !== scoreB) {
+                                return scoreB - scoreA;
+                              }
+                            }
+                            return a.title.localeCompare(b.title, "cs");
+                          });
+                          const isCollapsed = isSearching ? false : (collapsedAlphabet[letter] === true);
+
+                          return (
+                            <div key={letter} className="bg-white border border-[#E8E8E1] rounded-2xl p-2.5 sm:p-3.5 shadow-xs space-y-1">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setCollapsedAlphabet(prev => ({
+                                    ...prev,
+                                    [letter]: !prev[letter]
+                                  }));
+                                }}
+                                className="w-full flex items-center justify-between py-1.5 px-2 hover:bg-[#F5F5F0] rounded-xl transition-colors text-left font-sans font-bold text-sm sm:text-base text-[#1B4332] cursor-pointer"
+                              >
+                                <div className="flex items-center gap-2 min-w-0">
+                                  <span className="w-6 h-6 flex items-center justify-center font-extrabold text-xs bg-[#1B4332] text-white rounded-md shrink-0">
+                                    {letter}
+                                  </span>
+                                  <span className="truncate">Recepty od „{letter}“</span>
+                                  <span className="text-[11px] font-sans text-white font-bold bg-[#2D6A4F] px-2 py-0.5 rounded-full shrink-0">
+                                    {sortedRecs.length}
+                                  </span>
+                                </div>
+                                <div className="text-[#9A9A8C]">
+                                  {isCollapsed ? (
+                                    <ChevronRight className="h-4.5 w-4.5" />
+                                  ) : (
+                                    <ChevronDown className="h-4.5 w-4.5" />
+                                  )}
+                                </div>
+                              </button>
+
+                              {!isCollapsed && (
+                                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5 pt-2">
+                                  {sortedRecs.map((recipe) => (
+                                    <div
+                                      key={recipe.id}
+                                      onClick={() => {
+                                        navigateToRecipe(recipe);
+                                        window.scrollTo({ top: 0, behavior: "smooth" });
+                                      }}
+                                      className="group relative py-2.5 px-3 rounded-xl border bg-[#FDFCF7]/60 border-[#E8E8E1] hover:bg-[#F0F4F1] hover:border-[#2D6A4F]/50 hover:shadow-xs transition-all duration-200 cursor-pointer flex flex-col justify-center min-h-[3.25rem]"
+                                    >
+                                      <div className="pr-7">
+                                        <h3 className="font-semibold text-sm line-clamp-2 text-slate-900 group-hover:text-[#1B4332] transition-colors leading-snug">
+                                          {recipe.title}
+                                        </h3>
+                                        {recipe.cookingTime && (
+                                          <span className="mt-1 inline-flex items-center gap-1 text-[11px] text-[#7A7A70] font-medium">
+                                            <Clock className="h-3 w-3 shrink-0" />
+                                            <span>{recipe.cookingTime}</span>
+                                          </span>
+                                        )}
+                                      </div>
+
+                                      {!isReadOnly && isAdmin && (
+                                        <button
+                                          id={`btn-delete-recipe-alpha-${recipe.id}`}
+                                          type="button"
+                                          onClick={(e) => {
+                                            e.stopPropagation();
+                                            handleDeleteRecipe(recipe.id, e);
+                                          }}
+                                          className="absolute right-2 top-1/2 -translate-y-1/2 p-1.5 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded-lg opacity-100 lg:opacity-0 lg:group-hover:opacity-100 transition-all cursor-pointer"
+                                          title="Smazat recept"
+                                        >
+                                          <Trash2 className="h-3.5 w-3.5" />
+                                        </button>
+                                      )}
+                                    </div>
+                                  ))}
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    );
+                  } else {
+                    const isSearching = Boolean(searchQuery.trim());
+                    const sortedByDate = [...filteredRecipes].sort((a, b) => {
+                      if (isSearching) {
+                        const normQ = normalizeSearchText(searchQuery);
+                        const tokens = normQ.split(" ").filter(Boolean);
+                        const scoreA = getRecipeSearchScore(a, tokens, normQ);
+                        const scoreB = getRecipeSearchScore(b, tokens, normQ);
+                        if (scoreA !== scoreB) {
+                          return scoreB - scoreA;
+                        }
+                      }
+                      const timeA = getRecipeInsertedTimestamp(a);
+                      const timeB = getRecipeInsertedTimestamp(b);
+                      if (timeA !== timeB) {
+                        return dateSortOrder === "desc" ? timeB - timeA : timeA - timeB;
+                      }
+                      return a.title.localeCompare(b.title, "cs");
+                    });
+
+                    return (
+                      <div className="bg-white border border-[#E8E8E1] rounded-2xl p-2.5 sm:p-3.5 shadow-xs">
+                        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                          {sortedByDate.map((recipe) => {
+                            const ts = getRecipeInsertedTimestamp(recipe);
+                            return (
+                              <div
+                                key={recipe.id}
+                                onClick={() => {
+                                  navigateToRecipe(recipe);
+                                  window.scrollTo({ top: 0, behavior: "smooth" });
+                                }}
+                                className="group relative py-2.5 px-3 rounded-xl border bg-[#FDFCF7]/60 border-[#E8E8E1] hover:bg-[#F0F4F1] hover:border-[#2D6A4F]/50 hover:shadow-xs transition-all duration-200 cursor-pointer flex flex-col justify-center min-h-[3.5rem]"
+                              >
+                                <div className="pr-7">
+                                  <h3 className="font-semibold text-sm line-clamp-2 text-slate-900 group-hover:text-[#1B4332] transition-colors leading-snug">
+                                    {recipe.title}
+                                  </h3>
+                                  <span className="text-[11px] text-[#7A7A70] font-medium mt-1 block">
+                                    {formatRecipeShortDate(ts)} • {getRecipeCategory(recipe)}
+                                  </span>
+                                </div>
+
+                                {!isReadOnly && isAdmin && (
+                                  <button
+                                    id={`btn-delete-recipe-date-${recipe.id}`}
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      handleDeleteRecipe(recipe.id, e);
+                                    }}
+                                    className="absolute right-2 top-1/2 -translate-y-1/2 p-1.5 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded-lg opacity-100 lg:opacity-0 lg:group-hover:opacity-100 transition-all cursor-pointer"
+                                    title="Smazat recept"
+                                  >
+                                    <Trash2 className="h-3.5 w-3.5" />
+                                  </button>
+                                )}
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    );
+                  }
+                })()}
+
+                {/* ZÁLOHA RECEPTŮ PRO NEREGISTROVANÉ UŽIVATELE */}
+                {!isAdmin && (
+                  <div className="bg-white border border-[#E8E8E1] rounded-2xl p-3.5 sm:px-5 flex flex-col sm:flex-row items-center justify-between gap-2.5 text-xs text-[#5C5C50] shadow-2xs">
+                    <span className="font-semibold text-[11px] text-[#1B4332] uppercase tracking-wider">
+                      Záloha receptů
+                    </span>
+                    <button
+                      type="button"
+                      onClick={handleExportBackup}
+                      className="w-full sm:w-auto px-3.5 py-2 bg-[#F5F5F0] hover:bg-[#E8E8E1] border border-[#E8E8E1] rounded-xl text-xs font-bold text-slate-700 hover:text-[#1B4332] flex items-center justify-center gap-1.5 transition-all cursor-pointer shadow-2xs"
+                      title="Stáhnout zálohu všech receptů jako JSON soubor"
+                    >
+                      <Download className="h-3.5 w-3.5 text-emerald-700 font-bold" />
+                      <span>Exportovat zálohu (JSON)</span>
+                    </button>
+                  </div>
+                )}
               </motion.div>
             )}
           </AnimatePresence>
@@ -7304,6 +7130,189 @@ ${separator}`;
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* NÁPOVĚDA A O AI KUCHAŘCE MODAL */}
+      {showHelpModal && (
+        <div
+          id="help-about-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="help-about-title"
+          className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-5 bg-black/60 backdrop-blur-xs no-print"
+          onClick={closeHelpModal}
+        >
+          <div
+            id="help-about-modal"
+            className="bg-[#FDFCF7] border border-[#E8E8E1] rounded-2xl shadow-xl w-full max-w-3xl max-h-[90dvh] overflow-hidden flex flex-col"
+            onClick={(e) => e.stopPropagation()}
+          >
+            {/* Header */}
+            <div className="bg-[#1B4332] px-5 py-4 text-white flex items-center justify-between shrink-0">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <HelpCircle className="h-5 w-5 text-[#52B788] shrink-0" />
+                <h3 id="help-about-title" className="font-bold text-base sm:text-lg tracking-tight truncate">
+                  Nápověda a o AI Kuchařce
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={closeHelpModal}
+                className="text-white/80 hover:text-white hover:bg-white/10 p-1.5 rounded-lg transition-all cursor-pointer shrink-0"
+                title="Zavřít nápovědu"
+                aria-label="Zavřít nápovědu"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            {/* Scrollable Content */}
+            <div className="overflow-y-auto p-4 sm:p-6 space-y-6 flex-1">
+              {/* Úvodní popis AI Kuchařky */}
+              <div className="bg-white border border-[#E8E8E1] rounded-2xl p-5 sm:p-7 text-center space-y-4 shadow-2xs relative overflow-hidden">
+                <div className="absolute top-0 left-0 w-full h-1.5 bg-gradient-to-r from-emerald-600 via-amber-500 to-emerald-700" />
+
+                <div className="mx-auto w-14 h-14 bg-emerald-50 rounded-full flex items-center justify-center text-[#2D6A4F] border border-emerald-100/60 shadow-xs">
+                  <ChefHat className="w-8 h-8" />
+                </div>
+
+                <div className="space-y-3">
+                  <span className="inline-block text-[10px] font-bold tracking-widest uppercase bg-emerald-100 text-emerald-800 px-3 py-1 rounded-full">
+                    Vědecky ověřené kulinářské umění
+                  </span>
+                  <h4 className="font-serif italic font-extrabold text-2xl text-[#1B4332] tracking-tight">
+                    AI Kuchařka
+                  </h4>
+                  <p className="text-sm text-[#4A4A40] leading-relaxed font-semibold max-w-lg mx-auto">
+                    Váš inteligentní kulinářský asistent, který propojuje moderní vědu (Food Science) s poctivou, 100% přírodní domácí kuchyní.
+                  </p>
+                  <div className="text-xs text-slate-500 leading-relaxed max-w-xl mx-auto space-y-2.5 pt-1 text-justify sm:text-center">
+                    <p>
+                      <strong>AI Kuchařka</strong> slouží k precizní úpravě a optimalizaci receptů.
+                      Na rozdíl od běžných receptářů, každý pokrm zde prochází přísným rozborem kulinářské chemie a fyziky.
+                      Zásadně se vyhýbáme jakékoli průmyslové chemii, polotovarům či konzervantům.
+                    </p>
+                    <p>
+                      Každý krok postupu je navržen tak, aby byl maximálně srozumitelný. Ingredience jsou propočítávány
+                      v reálném čase a jejich přesné gramáže, objemy či kusy vidíte <strong>přímo v textu konkrétního kroku</strong>,
+                      takže nemusíte neustále přebíhat očima nahoru k seznamu surovin.
+                    </p>
+                  </div>
+                </div>
+              </div>
+
+              {/* Metodika (Pět pilířů technologie) */}
+              <div className="bg-white border border-[#E8E8E1] rounded-2xl p-5 sm:p-6 space-y-4 shadow-2xs">
+                <div className="space-y-1">
+                  <h4 className="font-serif italic font-bold text-lg text-[#1B4332] flex items-center gap-2">
+                    <Globe className="h-5 w-5 text-[#D97706] shrink-0" />
+                    <span>Jak to funguje? (Pět pilířů technologie)</span>
+                  </h4>
+                  <p className="text-xs text-[#5C5C50] leading-relaxed font-medium">
+                    Prostřednictvím umělé inteligence prochází každý recept komplexní syntézou, která garantuje úspěch bez ohledu na úroveň vašich zkušeností:
+                  </p>
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                  <div className="bg-[#FDFCF7] p-4 rounded-xl border border-[#E8E8E1] space-y-1.5">
+                    <div className="flex items-center gap-2 text-xs font-bold text-[#1B4332] font-serif">
+                      <span className="bg-[#1B4332] text-white w-5.5 h-5.5 rounded-full flex items-center justify-center text-[11px] shrink-0">1</span>
+                      <span>Food Science (Chemie jídla)</span>
+                    </div>
+                    <p className="text-[11px] text-[#5C5C50] leading-relaxed">
+                      Propočítává přesné fyzikální teploty pro optimální rozklad kolagenu v mase a želatinizaci škrobů v omáčkách. Výsledkem je dokonale šťavnaté jídlo.
+                    </p>
+                  </div>
+
+                  <div className="bg-[#FDFCF7] p-4 rounded-xl border border-[#E8E8E1] space-y-1.5">
+                    <div className="flex items-center gap-2 text-xs font-bold text-[#1B4332] font-serif">
+                      <span className="bg-[#1B4332] text-white w-5.5 h-5.5 rounded-full flex items-center justify-center text-[11px] shrink-0">2</span>
+                      <span>Culinary Masterclass (Praxe)</span>
+                    </div>
+                    <p className="text-[11px] text-[#5C5C50] leading-relaxed">
+                      Převádí složité techniky z michelinských restaurací do jednoduchých a snadno popsatelných manuálních úkonů pro domácí kuchyni.
+                    </p>
+                  </div>
+
+                  <div className="bg-[#FDFCF7] p-4 rounded-xl border border-[#E8E8E1] space-y-1.5">
+                    <div className="flex items-center gap-2 text-xs font-bold text-[#1B4332] font-serif">
+                      <span className="bg-[#1B4332] text-white w-5.5 h-5.5 rounded-full flex items-center justify-center text-[11px] shrink-0">3</span>
+                      <span>Analýza chuťových poměrů (Data)</span>
+                    </div>
+                    <p className="text-[11px] text-[#5C5C50] leading-relaxed">
+                      Porovnává a ladí poměry koření, solí a kyselin na základě tisíců úspěšných gastronomických receptur pro plnou, hlubokou chuť.
+                    </p>
+                  </div>
+
+                  <div className="bg-[#FDFCF7] p-4 rounded-xl border border-[#E8E8E1] space-y-1.5">
+                    <div className="flex items-center gap-2 text-xs font-bold text-[#1B4332] font-serif">
+                      <span className="bg-[#1B4332] text-white w-5.5 h-5.5 rounded-full flex items-center justify-center text-[11px] shrink-0">4</span>
+                      <span>Eliminace chyb amatérů (Prevence)</span>
+                    </div>
+                    <p className="text-[11px] text-[#5C5C50] leading-relaxed">
+                      Identifikuje kritické body, na kterých lidé nejčastěji pohoří (např. sražení omáčky, vysušení drůbeže) a předchází jim jasným varováním.
+                    </p>
+                  </div>
+
+                  <div className="bg-[#FDFCF7] p-4 rounded-xl border border-[#E8E8E1] space-y-1.5 md:col-span-2">
+                    <div className="flex items-center gap-2 text-xs font-bold text-[#1B4332] font-serif">
+                      <span className="bg-[#1B4332] text-white w-5.5 h-5.5 rounded-full flex items-center justify-center text-[11px] shrink-0">5</span>
+                      <span>Optimalizace moderních spotřebičů</span>
+                    </div>
+                    <p className="text-[11px] text-[#5C5C50] leading-relaxed">
+                      Přizpůsobuje receptury pro horkovzdušné fritézy, domácí pekárny, pomalé hrnce a roboty (Thermomix), čímž ušetří spoustu času i energie.
+                    </p>
+                  </div>
+                </div>
+              </div>
+
+              {/* Rychlý průvodce pro uživatele */}
+              <div className="bg-white border border-[#E8E8E1] rounded-2xl p-5 sm:p-6 space-y-4 shadow-2xs">
+                <h4 className="font-serif italic font-bold text-lg text-[#1B4332] flex items-center gap-2">
+                  <Sparkles className="h-5 w-5 text-emerald-600 shrink-0" />
+                  <span>Průvodce: Jak pracovat s kuchařkou?</span>
+                </h4>
+
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-left">
+                  <div className="p-4 bg-[#FDFCF7] border border-[#E8E8E1] rounded-xl space-y-1">
+                    <span className="block text-[10px] text-[#9A9A8C] uppercase font-black tracking-widest">Krok 1</span>
+                    <span className="font-serif font-bold text-sm text-[#1B4332] block">Vyberte si pokrm</span>
+                    <p className="text-xs text-[#5C5C50] leading-relaxed mt-1">
+                      Na hlavní stránce najdete vyhledávací pole a přehledný seznam receptů rozdělených podle druhu, abecedy nebo data. Klikněte na jakýkoli recept pro okamžité zobrazení detailů.
+                    </p>
+                  </div>
+
+                  <div className="p-4 bg-[#FDFCF7] border border-[#E8E8E1] rounded-xl space-y-1">
+                    <span className="block text-[10px] text-[#9A9A8C] uppercase font-black tracking-widest">Krok 2</span>
+                    <span className="font-serif font-bold text-sm text-[#1B4332] block">Upravte počet porcí</span>
+                    <p className="text-xs text-[#5C5C50] leading-relaxed mt-1">
+                      V detailu receptu můžete dynamicky měnit počet porcí. Všechny suroviny se bleskově přepočítají v seznamu i přímo v postupu přípravy.
+                    </p>
+                  </div>
+
+                  <div className="p-4 bg-[#FDFCF7] border border-[#E8E8E1] rounded-xl space-y-1">
+                    <span className="block text-[10px] text-[#9A9A8C] uppercase font-black tracking-widest">Krok 3</span>
+                    <span className="font-serif font-bold text-sm text-[#1B4332] block">Vytiskněte nebo sdílejte</span>
+                    <p className="text-xs text-[#5C5C50] leading-relaxed mt-1">
+                      Využijte tlačítko tisku pro zobrazení čisté tiskové šablony k vaření bez otisků prstů na displeji, nebo exportujte celý recept jako text.
+                    </p>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            {/* Footer */}
+            <div className="px-5 py-3.5 bg-white border-t border-[#E8E8E1] flex justify-end shrink-0">
+              <button
+                type="button"
+                onClick={closeHelpModal}
+                className="px-5 py-2 bg-[#1B4332] hover:bg-[#153528] text-white rounded-xl text-sm font-bold shadow-xs transition-all cursor-pointer"
+              >
+                Zavřít
+              </button>
+            </div>
           </div>
         </div>
       )}
