@@ -125,6 +125,13 @@ async function readApiError(response: Response, fallback: string): Promise<strin
 }
 
 
+export interface ParsedIngredientSegment {
+  start: number;
+  end: number;
+  raw: string;
+  value: number;
+}
+
 export interface ParsedIngredient {
   original: string;
   hasNumber: boolean;
@@ -132,10 +139,21 @@ export interface ParsedIngredient {
   prefix: string;
   numberString: string;
   suffix: string;
+  scalableNumbers: ParsedIngredientSegment[];
 }
 
 export function parseCzechNumber(str: string): number | null {
-  const cleaned = str.trim().replace(/\s+/g, "");
+  const trimmed = str.trim();
+  const mixedMatch = trimmed.match(/^(\d+)\s+(\d+)\s*\/\s*(\d+)$/);
+  if (mixedMatch) {
+    const whole = parseFloat(mixedMatch[1]);
+    const num = parseFloat(mixedMatch[2]);
+    const den = parseFloat(mixedMatch[3]);
+    if (!isNaN(whole) && !isNaN(num) && !isNaN(den) && den !== 0) {
+      return whole + num / den;
+    }
+  }
+  const cleaned = trimmed.replace(/\s+/g, "");
   if (cleaned.includes("/")) {
     const parts = cleaned.split("/");
     const num = parseFloat(parts[0].replace(",", "."));
@@ -217,44 +235,71 @@ export function parseIngredientString(ing: string): ParsedIngredient {
     parsedNumber: null,
     prefix: "",
     numberString: "",
-    suffix: ing
+    suffix: ing,
+    scalableNumbers: []
   };
 
-  // Match any number patterns like decimals, fractions, or plain integers anywhere in the string
-  const regex = /(\d+\s*\/\s*\d+|\d+(?:\s*[\.,]\s*\d+)?)/g;
+  // Match all number patterns: mixed fractions (1 1/2), fractions (1/2), decimals (1,5 / 1.5), or integers
+  const regex = /(\d+\s+\d+\s*\/\s*\d+|\d+\s*\/\s*\d+|\d+(?:\s*[\.,]\s*\d+)?)/g;
+  const nonScalableUnitRegex = /^\s*(?:%|°|cm\b|mm\b|min(?:ut[ay]?)?\b|hod(?:in[ay]?)?\b|h\b)/i;
+  const nonScalableRangeRegex = /^\s*(?:[-–—]|až\b)\s*(?:\d+\s+\d+\s*\/\s*\d+|\d+\s*\/\s*\d+|\d+(?:\s*[\.,]\s*\d+)?)\s*(?:%|°|cm\b|mm\b|min(?:ut[ay]?)?\b|hod(?:in[ay]?)?\b|h\b)/i;
+  const letterBeforeRegex = /[a-zA-ZáčďéěíňóřšťúůýžÁČĎÉĚÍŇÓŘŠŤÚŮÝŽ]$/;
+  const typeKeywordBeforeRegex = /\b(?:typu?|T)\s+$/i;
   let match;
 
   while ((match = regex.exec(ing)) !== null) {
     const numStr = match[1];
     const startIndex = match.index;
+    const endIndex = startIndex + numStr.length;
+    const before = ing.substring(0, startIndex);
+    const rest = ing.substring(endIndex);
 
-    // Check if what follows is a percent sign (e.g. "33%") to avoid scaling fat/sugar percentage
-    const rest = ing.substring(startIndex + numStr.length);
-    if (rest.trim().startsWith("%")) {
+    // Skip non-quantity descriptors (flour types like T650 / typ 00, codes like B12 / E300)
+    if (letterBeforeRegex.test(before) || typeKeywordBeforeRegex.test(before)) {
+      continue;
+    }
+
+    // Skip percentages, temperatures/Plato degrees, dimensions, and durations (including ranges like 10–15 °C or 7–9 cm)
+    if (nonScalableUnitRegex.test(rest) || nonScalableRangeRegex.test(rest)) {
       continue;
     }
 
     const parsed = parseCzechNumber(numStr);
     if (parsed !== null && !isNaN(parsed)) {
-      result.hasNumber = true;
-      result.parsedNumber = parsed;
-      result.prefix = ing.substring(0, startIndex);
-      result.numberString = numStr;
-      result.suffix = ing.substring(startIndex + numStr.length);
-      break; // Match the first non-percentage number
+      result.scalableNumbers.push({
+        start: startIndex,
+        end: endIndex,
+        raw: numStr,
+        value: parsed
+      });
     }
+  }
+
+  if (result.scalableNumbers.length > 0) {
+    const first = result.scalableNumbers[0];
+    result.hasNumber = true;
+    result.parsedNumber = first.value;
+    result.prefix = ing.substring(0, first.start);
+    result.numberString = first.raw;
+    result.suffix = ing.substring(first.end);
   }
 
   return result;
 }
 
 export function scaleIngredient(ingParsed: ParsedIngredient, factor: number): string {
-  if (!ingParsed.hasNumber || ingParsed.parsedNumber === null) {
+  if (factor === 1 || !ingParsed.hasNumber || ingParsed.scalableNumbers.length === 0) {
     return ingParsed.original;
   }
-  const newValue = ingParsed.parsedNumber * factor;
-  const newValueStr = formatCzechNumber(newValue);
-  return `${ingParsed.prefix}${newValueStr}${ingParsed.suffix}`;
+  let output = "";
+  let cursor = 0;
+  for (const seg of ingParsed.scalableNumbers) {
+    output += ingParsed.original.substring(cursor, seg.start);
+    output += formatCzechNumber(seg.value * factor);
+    cursor = seg.end;
+  }
+  output += ingParsed.original.substring(cursor);
+  return output;
 }
 
 
@@ -4277,7 +4322,7 @@ ${separator}`;
   };
 
   return (
-    <div className="h-screen overflow-hidden bg-[#FDFCF7] text-[#2C2C2C] font-sans flex flex-col antialiased print:h-auto print:overflow-visible">
+    <div className="min-h-screen bg-[#FDFCF7] text-[#2C2C2C] font-sans flex flex-col antialiased print:h-auto print:overflow-visible">
       {/* FLOATING PRINT / PDF STATUS NOTICE */}
       <AnimatePresence>
         {printNotice && (
@@ -4366,18 +4411,24 @@ ${separator}`;
       </AnimatePresence>
 
       {/* HEADER */}
-      <header className="no-print bg-white border-b border-[#E8E8E1] py-3.5 px-4 md:px-6 sticky top-0 z-40 shadow-xs flex flex-col md:flex-row md:items-center justify-between gap-3">
-        <div className="flex items-center gap-2.5 sm:gap-3.5">
-          <div className="flex items-center gap-1.5 shrink-0">
+      <header className={`no-print bg-white border-b border-[#E8E8E1] sticky top-0 z-40 shadow-xs flex justify-between ${
+        selectedRecipe
+          ? "py-1.5 px-2.5 sm:py-2 sm:px-4 md:px-6 flex-row items-center gap-1.5 sm:gap-2"
+          : "py-2.5 px-3 sm:py-3 sm:px-5 flex-col md:flex-row md:items-center gap-2.5 sm:gap-3"
+      }`}>
+        <div className={`flex items-center ${selectedRecipe ? "gap-1.5 sm:gap-2.5 min-w-0" : "gap-2.5 sm:gap-3.5"}`}>
+          <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
             {/* DOMŮ BUTTON */}
             <button
               type="button"
               id="btn-nav-home"
               onClick={() => navigateHome()}
-              className="bg-[#1B4332] hover:bg-[#2D6A4F] text-white p-2 sm:px-3 rounded-xl shadow-xs transition-all flex items-center justify-center gap-1.5 text-xs sm:text-sm font-bold cursor-pointer active:scale-95 group shrink-0"
+              className={`bg-[#1B4332] hover:bg-[#2D6A4F] text-white rounded-xl shadow-xs transition-all flex items-center justify-center gap-1.5 text-xs sm:text-sm font-bold cursor-pointer active:scale-95 group shrink-0 ${
+                selectedRecipe ? "p-1.5 sm:py-1.5 sm:px-2.5" : "p-2 sm:px-3"
+              }`}
               title="Domů na přehled receptů"
             >
-              <Home className="h-5 w-5 group-hover:-translate-y-0.5 transition-transform" />
+              <Home className={`${selectedRecipe ? "h-4 w-4" : "h-5 w-5"} group-hover:-translate-y-0.5 transition-transform`} />
               <span className="hidden sm:inline">Domů</span>
             </button>
 
@@ -4388,7 +4439,7 @@ ${separator}`;
               onClick={handleRefreshAppAndDatabase}
               disabled={isRefreshingApp}
               aria-label="Aktualizovat"
-              className={`p-2 rounded-xl shadow-xs transition-all flex items-center justify-center cursor-pointer active:scale-95 group shrink-0 ${
+              className={`${selectedRecipe ? "p-1.5" : "p-2"} rounded-xl shadow-xs transition-all flex items-center justify-center cursor-pointer active:scale-95 group shrink-0 ${
                 isRefreshingApp
                   ? "bg-emerald-100 text-emerald-800 border border-emerald-300 animate-pulse cursor-wait"
                   : "bg-[#F5F5F0] hover:bg-[#E8E8E1] text-[#1B4332] border border-[#E8E8E1] hover:border-[#1B4332]/30"
@@ -4396,7 +4447,7 @@ ${separator}`;
               title="Aktualizovat celou aplikaci a znovu načíst kompletní databázi receptů ze serveru"
             >
               <RefreshCw
-                className={`h-5 w-5 ${
+                className={`${selectedRecipe ? "h-4 w-4" : "h-5 w-5"} ${
                   isRefreshingApp
                     ? "animate-spin text-emerald-700"
                     : "group-hover:rotate-180 transition-transform duration-500 text-[#1B4332]"
@@ -4410,31 +4461,37 @@ ${separator}`;
               id="btn-nav-back"
               onClick={handleGoBack}
               disabled={!hasBackStep}
-              className={`py-2 px-3 rounded-xl shadow-xs transition-all flex items-center justify-center gap-1.5 text-xs sm:text-sm font-bold active:scale-95 group shrink-0 ${hasBackStep ? 'bg-[#F5F5F0] hover:bg-[#E8E8E1] text-[#2C2C2C] border border-[#E8E8E1] cursor-pointer' : 'bg-[#F5F5F0] text-[#A0A096] border border-[#E8E8E1] opacity-60 cursor-not-allowed'}`}
+              className={`${selectedRecipe ? "p-1.5 sm:py-1.5 sm:px-2.5" : "py-2 px-3"} rounded-xl shadow-xs transition-all flex items-center justify-center gap-1.5 text-xs sm:text-sm font-bold active:scale-95 group shrink-0 ${hasBackStep ? 'bg-[#F5F5F0] hover:bg-[#E8E8E1] text-[#2C2C2C] border border-[#E8E8E1] cursor-pointer' : 'bg-[#F5F5F0] text-[#A0A096] border border-[#E8E8E1] opacity-60 cursor-not-allowed'}`}
               title="Krok zpět v aplikaci"
             >
-              <ChevronLeft className={`h-5 w-5 ${hasBackStep ? 'group-hover:-translate-x-0.5 transition-transform' : ''}`} />
+              <ChevronLeft className={`${selectedRecipe ? "h-4 w-4" : "h-5 w-5"} ${hasBackStep ? 'group-hover:-translate-x-0.5 transition-transform' : ''}`} />
               <span className="hidden sm:inline">Zpět</span>
             </button>
           </div>
 
-          <div className="flex items-center gap-3 text-left bg-transparent border-0 p-0 m-0 cursor-default group shrink-0 ml-1">
-            <div className="bg-[#1B4332] text-white p-2 rounded-xl shadow-md hidden lg:block">
-              <ChefHat className="h-6 w-6" />
-            </div>
+          <div className={`items-center gap-3 text-left bg-transparent border-0 p-0 m-0 cursor-default group shrink-0 ml-1 ${selectedRecipe ? "hidden md:flex" : "flex"}`}>
+            {!selectedRecipe && (
+              <div className="bg-[#1B4332] text-white p-2 rounded-xl shadow-md hidden lg:block">
+                <ChefHat className="h-6 w-6" />
+              </div>
+            )}
             <div>
-              <h1 className="font-serif italic font-semibold text-2xl text-[#1B4332] flex items-center gap-2">
+              <h1 className={`font-serif italic font-semibold text-[#1B4332] flex items-center gap-2 ${selectedRecipe ? "text-lg" : "text-2xl"}`}>
                 AI Kuchařka
-                <span className="text-[10px] bg-[#F0F4F1] text-[#2D6A4F] border border-[#2D6A4F]/20 font-bold px-2 py-0.5 rounded-full uppercase tracking-wider font-sans normal-case hidden sm:inline-block">
-                  5x Pilířová Syntéza
-                </span>
+                {!selectedRecipe && (
+                  <span className="text-[10px] bg-[#F0F4F1] text-[#2D6A4F] border border-[#2D6A4F]/20 font-bold px-2 py-0.5 rounded-full uppercase tracking-wider font-sans normal-case hidden sm:inline-block">
+                    5x Pilířová Syntéza
+                  </span>
+                )}
               </h1>
-              <p className="text-xs text-[#5C5C50] hidden lg:block font-medium">Vědecky podložená a technologicky vyladěná gastronomie</p>
+              {!selectedRecipe && (
+                <p className="text-xs text-[#5C5C50] hidden lg:block font-medium">Vědecky podložená a technologicky vyladěná gastronomie</p>
+              )}
             </div>
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2 md:gap-2.5 ml-auto md:ml-0">
+        <div className={`flex items-center ${selectedRecipe ? "flex-nowrap gap-1 sm:gap-1.5 shrink-0" : "flex-wrap gap-2 md:gap-2.5 ml-auto md:ml-0"}`}>
           {/* 1. RECIPE SPECIFIC HEADER CONTROLS (WHEN A RECIPE IS SELECTED) */}
           {selectedRecipe ? (
             <>
@@ -4464,29 +4521,31 @@ ${separator}`;
                       id="btn-previous-recipe"
                       onClick={handlePrev}
                       disabled={!hasPrev}
-                      className={`font-bold py-2 px-3 rounded-xl shadow-xs transition-all flex items-center justify-center gap-1 text-xs sm:text-sm cursor-pointer ${
+                      className={`font-bold p-1.5 sm:py-1.5 sm:px-2.5 rounded-xl shadow-xs transition-all flex items-center justify-center gap-1 text-xs sm:text-sm cursor-pointer ${
                         hasPrev 
                           ? "bg-white border border-[#1B4332] text-[#1B4332] hover:bg-[#F0F4F1] active:scale-98" 
                           : "bg-[#F5F5F0] text-[#9A9A8C] border border-[#E8E8E1] cursor-not-allowed opacity-55"
                       }`}
                       title="Přejít na předchozí recept"
+                      aria-label="Předchozí recept"
                     >
                       <ChevronLeft className="h-4 w-4" />
-                      <span>Předchozí</span>
+                      <span className="hidden sm:inline">Předchozí</span>
                     </button>
 
                     <button
                       id="btn-next-recipe"
                       onClick={handleNext}
                       disabled={!hasNext}
-                      className={`font-bold py-2 px-3 rounded-xl shadow-xs transition-all flex items-center justify-center gap-1 text-xs sm:text-sm cursor-pointer ${
+                      className={`font-bold p-1.5 sm:py-1.5 sm:px-2.5 rounded-xl shadow-xs transition-all flex items-center justify-center gap-1 text-xs sm:text-sm cursor-pointer ${
                         hasNext 
                           ? "bg-white border border-[#1B4332] text-[#1B4332] hover:bg-[#F0F4F1] active:scale-98" 
                           : "bg-[#F5F5F0] text-[#9A9A8C] border border-[#E8E8E1] cursor-not-allowed opacity-55"
                       }`}
                       title="Přejít na další recept"
+                      aria-label="Další recept"
                     >
-                      <span>Další</span>
+                      <span className="hidden sm:inline">Další</span>
                       <ChevronRight className="h-4 w-4" />
                     </button>
                   </>
@@ -4501,15 +4560,15 @@ ${separator}`;
                     type="button"
                     onClick={handleAuditRecipe}
                     disabled={isAuditing}
-                    className={`font-bold py-2 px-3 rounded-xl shadow-xs transition-all flex items-center gap-1.5 text-xs sm:text-sm cursor-pointer ${
+                    className={`font-bold p-1.5 sm:py-1.5 sm:px-2.5 rounded-xl shadow-xs transition-all flex items-center gap-1.5 text-xs sm:text-sm cursor-pointer ${
                       isAuditing
                         ? "bg-amber-100 text-amber-800 border border-amber-200 cursor-not-allowed animate-pulse"
                         : "bg-[#2D6A4F] hover:bg-[#1B4332] text-white hover:shadow-md active:scale-98"
                     }`}
                     title="Spustit vědeckou kontrolu a audit receptu"
                   >
-                    <Cpu className={`h-4.5 w-4.5 ${isAuditing ? "animate-spin" : ""}`} />
-                    <span>{isAuditing ? "Simuluji..." : "Kontrola receptu"}</span>
+                    <Cpu className={`h-4 w-4 ${isAuditing ? "animate-spin" : ""}`} />
+                    <span className="hidden sm:inline">{isAuditing ? "Simuluji..." : "Kontrola receptu"}</span>
                   </button>
 
                   {/* ULOŽIT RECEPT */}
@@ -4517,18 +4576,18 @@ ${separator}`;
                     type="submit"
                     form="edit-recipe-form"
                     disabled={isSavingRecipe}
-                    className="bg-[#1B4332] hover:bg-[#2D6A4F] disabled:bg-[#1B4332]/50 text-white font-bold py-2 px-3.5 rounded-xl shadow-xs hover:shadow-md transition-all flex items-center gap-1.5 text-xs sm:text-sm cursor-pointer active:scale-98"
+                    className="bg-[#1B4332] hover:bg-[#2D6A4F] disabled:bg-[#1B4332]/50 text-white font-bold p-1.5 sm:py-1.5 sm:px-2.5 rounded-xl shadow-xs hover:shadow-md transition-all flex items-center gap-1.5 text-xs sm:text-sm cursor-pointer active:scale-98"
                     title="Uložit změny v receptu"
                   >
                     {isSavingRecipe ? (
                       <>
-                        <div className="h-4.5 w-4.5 border-2 border-white/30 border-t-white rounded-full animate-spin" />
-                        <span>Ukládám...</span>
+                        <div className="h-4 w-4 border-2 border-white/30 border-t-white rounded-full animate-spin" />
+                        <span className="hidden sm:inline">Ukládám...</span>
                       </>
                     ) : (
                       <>
-                        <Check className="h-4.5 w-4.5" />
-                        <span>Uložit</span>
+                        <Check className="h-4 w-4" />
+                        <span className="hidden sm:inline">Uložit</span>
                       </>
                     )}
                   </button>
@@ -4537,21 +4596,22 @@ ${separator}`;
                 <>
                   {/* UPRAVIT A SMAZAT RECEPT (For Admin) */}
                   {!isReadOnly && isAdmin && (
-                    <div className="flex items-center gap-1.5">
+                    <div className="flex items-center gap-1 sm:gap-1.5">
                       <button
                         type="button"
                         onClick={() => navigateToEditRecipe()}
-                        className="bg-white border border-[#1B4332] text-[#1B4332] hover:bg-emerald-50 font-bold py-2 px-2.5 sm:px-3 rounded-xl shadow-xs transition-all flex items-center gap-1.5 text-xs sm:text-sm cursor-pointer"
+                        className="bg-white border border-[#1B4332] text-[#1B4332] hover:bg-emerald-50 font-bold p-1.5 sm:py-1.5 sm:px-2.5 rounded-xl shadow-xs transition-all flex items-center gap-1.5 text-xs sm:text-sm cursor-pointer"
                         title="Upravit a doladit kulinářské parametry receptu"
+                        aria-label="Upravit recept"
                       >
                         <Sparkles className="h-4 w-4 shrink-0" />
-                        <span>Upravit recept</span>
+                        <span className="hidden sm:inline">Upravit</span>
                       </button>
 
                       <button
                         type="button"
                         onClick={() => selectedRecipe && setRecipeToDelete(selectedRecipe.id)}
-                        className="bg-white border border-red-200 text-red-600 hover:bg-red-50 hover:border-red-300 font-bold py-2 px-2.5 sm:px-3 rounded-xl shadow-xs transition-all flex items-center gap-1.5 text-xs sm:text-sm cursor-pointer"
+                        className="bg-white border border-red-200 text-red-600 hover:bg-red-50 hover:border-red-300 font-bold p-1.5 sm:py-1.5 sm:px-2.5 rounded-xl shadow-xs transition-all flex items-center gap-1.5 text-xs sm:text-sm cursor-pointer"
                         title="Smazat tento recept"
                         aria-label="Smazat recept"
                       >
@@ -4571,13 +4631,15 @@ ${separator}`;
           {/* NÁKUPNÍ KOŠÍK / LIST */}
           <button
             onClick={navigateToCartModal}
-            className="bg-emerald-50 hover:bg-emerald-100 text-[#1B4332] border border-emerald-200/60 font-bold p-2 rounded-xl shadow-xs transition-all flex items-center justify-center cursor-pointer relative"
+            className={`bg-emerald-50 hover:bg-emerald-100 text-[#1B4332] border border-emerald-200/60 font-bold rounded-xl shadow-xs transition-all flex items-center justify-center cursor-pointer relative ${
+              selectedRecipe ? "p-1.5" : "p-2"
+            }`}
             title="Zobrazit nákupní lístek / košík surovin"
           >
             <div className="relative">
-              <ShoppingBag className="h-4.5 w-4.5 text-emerald-700" />
+              <ShoppingBag className={`${selectedRecipe ? "h-4 w-4" : "h-4.5 w-4.5"} text-emerald-700`} />
               {cartItems.length > 0 && (
-                <span className="absolute -top-2 -right-2 bg-red-500 text-white text-[9px] font-black w-4.5 h-4.5 rounded-full flex items-center justify-center animate-pulse shadow-xs">
+                <span className="absolute -top-2 -right-2 bg-red-500 text-white text-[9px] font-black w-4 h-4 rounded-full flex items-center justify-center animate-pulse shadow-xs">
                   {cartItems.length}
                 </span>
               )}
@@ -4590,16 +4652,20 @@ ${separator}`;
               <button
                 type="button"
                 onClick={() => navigateToAdminSettingsModal()}
-                className="bg-white hover:bg-[#FDFCF7] text-slate-700 hover:text-[#1B4332] border border-[#E8E8E1] hover:border-[#1B4332]/30 font-bold p-2 rounded-xl shadow-xs transition-all flex items-center justify-center cursor-pointer"
+                className={`bg-white hover:bg-[#FDFCF7] text-slate-700 hover:text-[#1B4332] border border-[#E8E8E1] hover:border-[#1B4332]/30 font-bold rounded-xl shadow-xs transition-all flex items-center justify-center cursor-pointer ${
+                  selectedRecipe ? "p-1.5" : "p-2"
+                }`}
                 title="Administrace a nastavení kuchařky"
               >
-                <Settings className="h-4.5 w-4.5 text-slate-600 hover:text-[#1B4332] transition-transform hover:rotate-45 duration-300" />
+                <Settings className={`${selectedRecipe ? "h-4 w-4" : "h-4.5 w-4.5"} text-slate-600 hover:text-[#1B4332] transition-transform hover:rotate-45 duration-300`} />
               </button>
             ) : (
               <button
                 type="button"
                 onClick={() => navigateToLoginModal()}
-                className="bg-white hover:bg-[#FDFCF7] text-[#1B4332] border border-[#E8E8E1] hover:border-[#1B4332]/30 font-bold py-2 px-2.5 sm:px-3 rounded-xl shadow-xs transition-all flex items-center gap-1.5 text-xs cursor-pointer"
+                className={`bg-white hover:bg-[#FDFCF7] text-[#1B4332] border border-[#E8E8E1] hover:border-[#1B4332]/30 font-bold rounded-xl shadow-xs transition-all flex items-center gap-1.5 text-xs cursor-pointer ${
+                  selectedRecipe ? "p-1.5 sm:py-1.5 sm:px-2.5" : "py-2 px-2.5 sm:px-3"
+                }`}
                 title="Administrátorské přihlášení"
               >
                 <Lock className="h-3.5 w-3.5 text-[#D97706]" />
@@ -4616,7 +4682,7 @@ ${separator}`;
       
 
       {/* BODY WORKSPACE */}
-      <div className="flex-1 max-w-[1600px] w-full mx-auto flex flex-col md:flex-row gap-0 overflow-hidden relative print:h-auto print:overflow-visible">
+      <div className="flex-1 max-w-[1600px] w-full mx-auto flex flex-col md:flex-row gap-0 relative min-h-[calc(100dvh-3.5rem)] print:h-auto print:overflow-visible">
         
         {/* MOBILE NAVIGATION TABS (Only visible on mobile when no recipe is selected) */}
         {!selectedRecipe && (
@@ -4651,8 +4717,8 @@ ${separator}`;
           selectedRecipe 
             ? "hidden" 
             : mobileActiveTab === "list"
-              ? "flex flex-1 md:flex-initial h-full"
-              : "hidden md:flex h-full"
+              ? "flex flex-1 md:flex-initial md:sticky md:top-14 md:h-[calc(100dvh-3.5rem)] md:overflow-hidden"
+              : "hidden md:flex md:sticky md:top-14 md:h-[calc(100dvh-3.5rem)] md:overflow-hidden"
         }`}>
 
           {/* SEARCH & FILTER CONTROLS */}
@@ -5109,7 +5175,7 @@ ${separator}`;
         </aside>
 
         {/* MAIN WORKSPACE REGION */}
-        <main id="main-area" className={`flex-1 bg-[#FDFCF7]/50 overflow-y-auto p-4 md:p-6 lg:p-8 print:overflow-visible print:h-auto ${
+        <main id="main-area" className={`flex-1 bg-[#FDFCF7]/50 p-2.5 sm:p-4 md:p-6 print:overflow-visible print:h-auto ${
           selectedRecipe 
             ? "block" 
             : mobileActiveTab === "home" 
@@ -6260,7 +6326,7 @@ ${separator}`;
                 ) : (
                   <>
                     {/* TOP RECIPE CONTROLS TOOLBAR */}
-                    <div className="no-print bg-[#FDFBF7] border border-[#E8E4DB] rounded-2xl p-2.5 sm:p-3 shadow-2xs mb-6 flex flex-wrap items-center justify-between gap-2 select-none">
+                    <div className="no-print bg-[#FDFBF7] border border-[#E8E4DB] rounded-xl p-2 shadow-2xs mb-3 sm:mb-4 flex flex-wrap items-center justify-between gap-1.5 select-none">
                       
                       {/* Left Group: Servings & Font Size */}
                       <div className="flex flex-wrap items-center gap-2">
@@ -6308,7 +6374,7 @@ ${separator}`;
                         <div className="flex items-center gap-1 bg-white border border-[#E8E4DB] rounded-xl p-1 font-sans text-xs shadow-2xs shrink-0" title="Zvolte velikost písma pro zobrazení na obrazovce i pro tisk a PDF export">
                           <span className="px-1.5 font-bold text-[#444] whitespace-nowrap flex items-center gap-1">
                             <Type className="h-3.5 w-3.5 text-[#1B4332]" />
-                            <span>Písmo / tisk:</span>
+                            <span className="hidden sm:inline">Písmo / tisk:</span>
                           </span>
                           <div className="flex items-center gap-0.5">
                             {(["normal", "large", "extra-large"] as const).map((size) => (
@@ -6354,7 +6420,8 @@ ${separator}`;
                           title="Stáhnout recept jako textový soubor (TXT)"
                         >
                           <Download className="h-3.5 w-3.5 text-emerald-600 font-bold" />
-                          <span>Stáhnout text</span>
+                          <span className="sm:hidden">TXT</span>
+                          <span className="hidden sm:inline">Stáhnout text</span>
                         </button>
 
                         {/* Kopírovat text */}
@@ -6413,23 +6480,24 @@ ${separator}`;
                           title="Vyvolat na iPadu systémové sdílení AirPrint pro bezdrátový tisk a odeslání"
                         >
                           <Share className="h-3.5 w-3.5" />
-                          <span>AirPrint sdílení</span>
+                          <span className="sm:hidden">Sdílet</span>
+                          <span className="hidden sm:inline">AirPrint sdílení</span>
                         </button>
                       </div>
 
                     </div>
 
                     {/* 2A. MAIN RECIPE PRINTABLE CARD */}
-                    <div className="printable-recipe-sheet bg-white border border-[#E8E8E1] rounded-2xl shadow-sm overflow-hidden p-6 sm:p-8 space-y-6 print:border-none print:shadow-none">
+                    <div className="printable-recipe-sheet bg-white border border-[#E8E8E1] rounded-2xl shadow-sm overflow-hidden p-4 sm:p-6 md:p-8 space-y-4 sm:space-y-6 print:border-none print:shadow-none">
                       
                       {/* Title Header and Print Metadata Summary */}
-                      <div className="border-b border-[#E8E8E1] pb-5 space-y-3">
+                      <div className="border-b border-[#E8E8E1] pb-4 sm:pb-5 space-y-2.5 sm:space-y-3">
                         {selectedRecipe.category && (
                           <span className="text-xs uppercase tracking-[0.2em] font-extrabold text-[#2D6A4F] bg-[#E8F5E9] px-3 py-1 rounded-full font-sans inline-block">
                             {selectedRecipe.category}
                           </span>
                         )}
-                        <h2 className="text-3xl sm:text-4xl md:text-5xl font-serif font-black text-[#1B4332] leading-tight tracking-tight flex items-baseline flex-wrap gap-x-3">
+                        <h2 className="text-2xl sm:text-3xl md:text-4xl font-serif font-black text-[#1B4332] leading-tight tracking-tight flex items-baseline flex-wrap gap-x-3">
                           <span>{selectedRecipe.title}</span>
                           {formatRecipeDate(selectedRecipe.updatedAt) && (
                             <span className="text-sm md:text-base font-sans font-normal text-slate-500 whitespace-nowrap">
@@ -7031,8 +7099,8 @@ ${separator}`;
 
 
       {/* FOOTER */}
-      <footer className="no-print bg-white border-t border-[#E8E8E1] py-5 px-6 text-center text-xs text-[#9A9A8C] mt-auto">
-        <div className="max-w-[1600px] mx-auto flex flex-col sm:flex-row items-center justify-between gap-4 font-medium">
+      <footer className="no-print bg-white border-t border-[#E8E8E1] py-3.5 px-4 sm:py-4 sm:px-6 text-center text-xs text-[#9A9A8C] mt-auto">
+        <div className="max-w-[1600px] mx-auto flex flex-col sm:flex-row items-center justify-between gap-2.5 sm:gap-4 font-medium">
           <span>© 2026 AI Kuchařka. Všechna práva vyhrazena.</span>
 
           {/* Discrete Admin Activation Panel */}
@@ -7068,7 +7136,7 @@ ${separator}`;
             <span>Made in cooperation with Culinary Chemistry Lab</span>
           </div>
         </div>
-        <div className="max-w-[1600px] mx-auto mt-2.5 pt-2.5 border-t border-[#F0EFE9] text-[10px] text-[#9A9A8C]/85 font-mono flex flex-wrap items-center justify-center gap-x-2.5 gap-y-1">
+        <div className="max-w-[1600px] mx-auto mt-2 pt-2 border-t border-[#F0EFE9] text-[10px] text-[#9A9A8C]/85 font-mono flex flex-wrap items-center justify-center gap-x-2.5 gap-y-1">
           <span>Verze: {typeof __APP_VERSION__ !== "undefined" ? __APP_VERSION__ : "v2"}</span>
           <span>•</span>
           <span>Aktualizace aplikace: {formatCzechDateTime(typeof __APP_BUILD_TIME__ !== "undefined" ? __APP_BUILD_TIME__ : "")}</span>
