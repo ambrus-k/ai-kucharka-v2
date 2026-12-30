@@ -90,7 +90,12 @@ function getAi() {
     : null;
 }
 
-const GEMINI_MODELS = ["gemini-helium", "gemini-4-hydrogen", "gemini-4-neon"];
+const GEMINI_MODELS = [
+  "gemini-helium",
+  "gemini-4-hydrogen",
+  "gemini-3.5-flash-lite",
+  "gemini-4-neon",
+];
 
 function supportsThinkingLevel(modelName: string): boolean {
   return (
@@ -100,10 +105,36 @@ function supportsThinkingLevel(modelName: string): boolean {
   );
 }
 
+function supportsMinimalThinking(modelName: string): boolean {
+  return modelName === "gemini-helium" || modelName === "gemini-3.5-flash-lite";
+}
+
+function getDefaultThinkingLevel(modelName: string, preferMinimal = false): ThinkingLevel {
+  if (preferMinimal && supportsMinimalThinking(modelName)) {
+    return ThinkingLevel.MINIMAL;
+  }
+  return ThinkingLevel.LOW;
+}
+
 function isModelFallbackError(err: any) {
   const status = err?.status || err?.response?.status;
+  const name = String(err?.name || "");
   const msg = (err?.message || "").toLowerCase();
+  const isTimeout =
+    name === "TimeoutError" ||
+    name === "AbortError" ||
+    msg.includes("timeout") ||
+    msg.includes("timed out") ||
+    msg.includes("aborted");
+  const isSearchToolError =
+    status === 400 ||
+    status === 403 ||
+    msg.includes("google_search") ||
+    msg.includes("search") ||
+    msg.includes("grounding") ||
+    msg.includes("tool");
   const isFatalForModel =
+    isTimeout ||
     status === 400 ||
     status === 403 ||
     status === 404 ||
@@ -121,31 +152,143 @@ function isModelFallbackError(err: any) {
     msg.includes("429") ||
     msg.includes("resource_exhausted") ||
     msg.includes("quota");
-  return { isFatalForModel, isQuota };
+  return { isFatalForModel, isQuota, isTimeout, isSearchToolError };
 }
+
+function createCombinedSignal(
+  timeoutMs: number,
+  externalSignal?: AbortSignal
+): { signal: AbortSignal; cleanup: () => void } {
+  const controller = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | null = null;
+
+  const onExternalAbort = () => {
+    if (!controller.signal.aborted) {
+      controller.abort(externalSignal?.reason ?? new Error("Požadavek byl přerušen klientem."));
+    }
+  };
+
+  if (externalSignal) {
+    if (externalSignal.aborted) {
+      onExternalAbort();
+    } else {
+      externalSignal.addEventListener("abort", onExternalAbort, { once: true });
+    }
+  }
+
+  timer = setTimeout(() => {
+    if (!controller.signal.aborted) {
+      const timeoutErr = new Error(`Požadavek na AI model vypršel po ${Math.round(timeoutMs / 1000)} s.`);
+      timeoutErr.name = "TimeoutError";
+      controller.abort(timeoutErr);
+    }
+  }, timeoutMs);
+
+  return {
+    signal: controller.signal,
+    cleanup: () => {
+      if (timer) {
+        clearTimeout(timer);
+        timer = null;
+      }
+      if (externalSignal) {
+        externalSignal.removeEventListener("abort", onExternalAbort);
+      }
+    },
+  };
+}
+
+export function buildSanitizedContents(
+  historyMessages: any[],
+  lastParts: any[]
+): Array<{ role: "user" | "model"; parts: any[] }> {
+  const sanitized: Array<{ role: "user" | "model"; parts: any[] }> = [];
+
+  for (const m of Array.isArray(historyMessages) ? historyMessages : []) {
+    const role: "user" | "model" = m?.role === "model" ? "model" : "user";
+    const textVal = typeof m?.text === "string" ? m.text.trim() : "";
+    const attachmentNote = m?.fileName ? `[Přiložený soubor: ${m.fileName}]` : "";
+    const combinedText = [textVal, attachmentNote].filter(Boolean).join("\n");
+    if (!combinedText) continue;
+
+    const parts = [{ text: combinedText }];
+
+    // Drop leading model messages — Gemini requires conversations to start with a user turn
+    if (sanitized.length === 0 && role === "model") {
+      continue;
+    }
+
+    const prev = sanitized[sanitized.length - 1];
+    if (prev && prev.role === role) {
+      prev.parts.push(...parts);
+    } else {
+      sanitized.push({ role, parts });
+    }
+  }
+
+  const finalParts = Array.isArray(lastParts) ? lastParts.filter(Boolean) : [];
+  if (finalParts.length > 0) {
+    const prev = sanitized[sanitized.length - 1];
+    if (prev && prev.role === "user") {
+      prev.parts.push(...finalParts);
+    } else {
+      sanitized.push({ role: "user", parts: [...finalParts] });
+    }
+  }
+
+  return sanitized;
+}
+
+type GenerateOptions = {
+  retries?: number;
+  timeoutMs?: number;
+  models?: string[];
+  preferMinimalThinking?: boolean;
+  externalSignal?: AbortSignal;
+};
 
 async function generateContentWithRetry(
   ai: GoogleGenAI,
   config: any,
-  retries = 2
+  retriesOrOptions: number | GenerateOptions = 2
 ): Promise<{ response: any; modelUsed: string }> {
+  const options: GenerateOptions =
+    typeof retriesOrOptions === "number" ? { retries: retriesOrOptions } : retriesOrOptions;
+  const retries = options.retries ?? 1;
+  const timeoutMs = options.timeoutMs ?? 35_000;
+  const models = options.models?.length ? options.models : GEMINI_MODELS;
+  const preferMinimalThinking = options.preferMinimalThinking ?? false;
+
   let lastError: any = null;
 
-  for (const modelName of GEMINI_MODELS) {
-    const effectiveInnerConfig = supportsThinkingLevel(modelName)
-      ? {
-          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-          ...(config.config || {}),
-        }
-      : config.config;
-    const currentConfig = { ...config, model: modelName, config: effectiveInnerConfig };
+  for (const modelName of models) {
+    if (options.externalSignal?.aborted) {
+      throw options.externalSignal.reason || new Error("Požadavek byl zrušen klientem.");
+    }
+
     for (let i = 0; i < retries; i++) {
+      const { signal, cleanup } = createCombinedSignal(timeoutMs, options.externalSignal);
       try {
-        const response = await ai.models.generateContent(currentConfig);
+        const innerConfig = { ...(config.config || {}) };
+        if (supportsThinkingLevel(modelName) && !innerConfig.thinkingConfig) {
+          innerConfig.thinkingConfig = {
+            thinkingLevel: getDefaultThinkingLevel(modelName, preferMinimalThinking),
+          };
+        }
+        innerConfig.abortSignal = signal;
+
+        const response = await ai.models.generateContent({
+          ...config,
+          model: modelName,
+          config: innerConfig,
+        });
         return { response, modelUsed: modelName };
       } catch (err: any) {
         lastError = err;
-        console.error(`[Gemini] Error with model ${modelName} (attempt ${i + 1}):`, err.message);
+        if (options.externalSignal?.aborted) {
+          throw err;
+        }
+        console.error(`[Gemini] Error with model ${modelName} (attempt ${i + 1}):`, err?.message);
 
         const { isFatalForModel, isQuota } = isModelFallbackError(err);
         if (isFatalForModel || isQuota) {
@@ -158,6 +301,8 @@ async function generateContentWithRetry(
         if (i < retries - 1) {
           await new Promise((res) => setTimeout(res, 1000 * (i + 1)));
         }
+      } finally {
+        cleanup();
       }
     }
   }
@@ -168,40 +313,118 @@ async function generateContentWithRetry(
   );
 }
 
-async function sendChatWithRetry(
+type StreamOptions = {
+  models?: string[];
+  timeoutMs?: number;
+  retries?: number;
+  preferMinimalThinking?: boolean;
+  externalSignal?: AbortSignal;
+  stopOnSearchError?: boolean;
+  onDelta?: (delta: string) => void;
+  onResetStream?: () => void;
+};
+
+async function streamContentsWithRetry(
   ai: GoogleGenAI,
-  history: any[],
-  messageParts: any[],
-  chatConfig: any,
-  retries = 2
-): Promise<{ response: any; modelUsed: string }> {
+  contents: Array<{ role: "user" | "model"; parts: any[] }>,
+  requestConfig: any,
+  options: StreamOptions = {}
+): Promise<{
+  text: string;
+  groundingChunks: any[];
+  webSearchQueries: string[];
+  modelUsed: string;
+}> {
+  const models = options.models?.length ? options.models : GEMINI_MODELS;
+  const timeoutMs = options.timeoutMs ?? 35_000;
+  const retries = options.retries ?? 1;
+  const preferMinimalThinking = options.preferMinimalThinking ?? false;
+
   let lastError: any = null;
 
-  for (const modelName of GEMINI_MODELS) {
-    const effectiveConfig = supportsThinkingLevel(modelName)
-      ? {
-          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-          ...chatConfig,
-        }
-      : chatConfig;
+  for (const modelName of models) {
+    if (options.externalSignal?.aborted) {
+      throw options.externalSignal.reason || new Error("Požadavek byl zrušen klientem.");
+    }
 
     for (let i = 0; i < retries; i++) {
+      const { signal, cleanup } = createCombinedSignal(timeoutMs, options.externalSignal);
+      let fullText = "";
+      let emittedAnyText = false;
+      const groundingChunks: any[] = [];
+      const webSearchQueries: string[] = [];
+
       try {
-        const chat = ai.chats.create({
+        const effectiveConfig: any = { ...requestConfig };
+        if (supportsThinkingLevel(modelName) && !effectiveConfig.thinkingConfig) {
+          effectiveConfig.thinkingConfig = {
+            thinkingLevel: getDefaultThinkingLevel(modelName, preferMinimalThinking),
+          };
+        }
+        effectiveConfig.abortSignal = signal;
+
+        const stream = await ai.models.generateContentStream({
           model: modelName,
-          history,
+          contents,
           config: effectiveConfig,
         });
-        const response = await chat.sendMessage({ message: messageParts });
-        return { response, modelUsed: modelName };
+
+        for await (const chunk of stream) {
+          if (options.externalSignal?.aborted) {
+            throw options.externalSignal.reason || new Error("Požadavek byl zrušen klientem.");
+          }
+
+          let chunkText = "";
+          try {
+            chunkText = chunk?.text || "";
+          } catch {
+            chunkText = "";
+          }
+
+          if (chunkText) {
+            fullText += chunkText;
+            emittedAnyText = true;
+            options.onDelta?.(chunkText);
+          }
+
+          const meta = chunk?.candidates?.[0]?.groundingMetadata;
+          if (meta) {
+            if (Array.isArray(meta.groundingChunks)) {
+              groundingChunks.push(...meta.groundingChunks);
+            }
+            if (Array.isArray(meta.webSearchQueries)) {
+              for (const q of meta.webSearchQueries) {
+                if (typeof q === "string" && q && !webSearchQueries.includes(q)) {
+                  webSearchQueries.push(q);
+                }
+              }
+            }
+          }
+        }
+
+        if (!fullText.trim()) {
+          throw new Error(`Model ${modelName} vrátil prázdnou odpověď.`);
+        }
+
+        return { text: fullText, groundingChunks, webSearchQueries, modelUsed: modelName };
       } catch (err: any) {
         lastError = err;
-        console.error(`[Gemini Chat] Error with model ${modelName} (attempt ${i + 1}):`, err.message);
+        if (options.externalSignal?.aborted) {
+          throw err;
+        }
+        console.error(`[Gemini Stream] Error with model ${modelName} (attempt ${i + 1}):`, err?.message);
 
-        const { isFatalForModel, isQuota } = isModelFallbackError(err);
+        if (emittedAnyText) {
+          options.onResetStream?.();
+        }
+
+        const { isFatalForModel, isQuota, isSearchToolError } = isModelFallbackError(err);
+        if (options.stopOnSearchError && (isSearchToolError || isQuota)) {
+          throw err;
+        }
         if (isFatalForModel || isQuota) {
           console.warn(
-            `[Gemini Chat] Model ${modelName} failed with ${isQuota ? "quota" : "fallback"} error, switching to next model immediately...`
+            `[Gemini Stream] Model ${modelName} failed with ${isQuota ? "quota" : "fallback"} error, switching to next model immediately...`
           );
           break;
         }
@@ -209,6 +432,8 @@ async function sendChatWithRetry(
         if (i < retries - 1) {
           await new Promise((res) => setTimeout(res, 1000 * (i + 1)));
         }
+      } finally {
+        cleanup();
       }
     }
   }
@@ -322,7 +547,35 @@ ZÁVAZNÁ PRAVIDLA PRO POSTUPY PŘÍPRAVY ('instructions'):
 1. Konkrétní časy u všech klíčových procesů: V postupech přípravy ('instructions') MUSÍ být u každého procesního, fyzikálního či chemického kroku (např. klíčení, fermentace, autolýza, rozkvas, kynutí, odležení, namáčení, chlazení, odpočinek, hnětení, pečení, smažení, vaření, šlehání, redukce) VŽDY uveden konkrétní čas a trvání (např. "nechte autolyzovat po dobu 30 minut", "kynutí 60 minut při pokojové teplotě", "odležet v chladničce 4 hodiny", "pečení 45 minut při 200 °C", "hněťte po dobu 10 minut").
 2. Žádné váhové údaje v postupech: V krocích postupu ('instructions') NEOPAKUJTE gramy, mililitry ani kusy surovin (ty patří výhradně do pole 'ingredients'), ale časové údaje a trvání operací jsou povinné u každého procesního kroku.`;
 
-function normalizeRecipePayload(recipeData: any, existingId?: string) {
+function coerceStringList(arr: any): string[] {
+  if (!Array.isArray(arr)) return [];
+  const out: string[] = [];
+  for (const item of arr) {
+    if (typeof item === "string") {
+      const trimmed = item.trim();
+      if (trimmed) out.push(trimmed);
+    } else if (item && typeof item === "object") {
+      const fromParts = [item.amount, item.unit, item.name]
+        .filter((v) => v !== null && v !== undefined && String(v).trim() !== "")
+        .map((v) => String(v).trim())
+        .join(" ");
+      const candidate =
+        fromParts ||
+        (item.text !== undefined && item.text !== null ? String(item.text) : "") ||
+        (item.step !== undefined && item.step !== null ? String(item.step) : "") ||
+        (item.description !== undefined && item.description !== null ? String(item.description) : "") ||
+        (item.title !== undefined && item.title !== null ? String(item.title) : "");
+      const trimmed = candidate.trim();
+      if (trimmed) out.push(trimmed);
+    } else if (item !== null && item !== undefined) {
+      const trimmed = String(item).trim();
+      if (trimmed) out.push(trimmed);
+    }
+  }
+  return out;
+}
+
+export function normalizeRecipePayload(recipeData: any, existingId?: string) {
   const normalized: any = { ...recipeData };
   normalized.id = existingId || normalized.id || `recipe-ai-${Date.now()}`;
   if (!normalized.applianceType && normalized.appliance) {
@@ -330,17 +583,29 @@ function normalizeRecipePayload(recipeData: any, existingId?: string) {
   }
   delete normalized.appliance;
   const toStr = (v: any) => (v === null || v === undefined ? "" : String(v));
-  normalized.title = toStr(normalized.title);
-  normalized.summary = toStr(normalized.summary);
-  normalized.applianceType = toStr(normalized.applianceType || "Sporák");
-  normalized.cookingTime = toStr(normalized.cookingTime || "30 min");
-  normalized.estimatedCookingTime = toStr(normalized.estimatedCookingTime || normalized.cookingTime);
-  normalized.category = toStr(normalized.category || "Ostatní");
-  if (!["Snadné", "Střední", "Složité"].includes(normalized.difficulty)) {
+  normalized.title = toStr(normalized.title).trim();
+  normalized.summary = toStr(normalized.summary).trim();
+  normalized.applianceType = toStr(normalized.applianceType || "Sporák").trim() || "Sporák";
+  normalized.cookingTime = toStr(normalized.cookingTime || "30 min").trim() || "30 min";
+  normalized.estimatedCookingTime =
+    toStr(normalized.estimatedCookingTime || normalized.cookingTime).trim() ||
+    normalized.cookingTime;
+  normalized.category = toStr(normalized.category || "Ostatní").trim() || "Ostatní";
+
+  const rawDiff = toStr(normalized.difficulty)
+    .toLowerCase()
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "");
+  if (rawDiff.includes("snadn")) {
+    normalized.difficulty = "Snadné";
+  } else if (rawDiff.includes("slozit")) {
+    normalized.difficulty = "Složité";
+  } else {
     normalized.difficulty = "Střední";
   }
-  if (!Array.isArray(normalized.ingredients)) normalized.ingredients = [];
-  if (!Array.isArray(normalized.instructions)) normalized.instructions = [];
+
+  normalized.ingredients = coerceStringList(normalized.ingredients);
+  normalized.instructions = coerceStringList(normalized.instructions);
   normalized.applianceTips = toStr(
     normalized.applianceTips ||
       `Při přípravě v zařízení '${normalized.applianceType}' dodržujte doporučené teploty a časy.`
@@ -611,59 +876,175 @@ app.post("/api/test-diagnostics", async (req, res) => {
   res.json(result);
 });
 
-function extractRecipeJsonFromChatText(rawText: string): {
+function tryParseRelaxedJson(raw: string): any | null {
+  const stripped = (raw || "")
+    .replace(/```(?:json)?/gi, "")
+    .replace(/```/g, "")
+    .trim();
+  if (!stripped) return null;
+
+  const firstBrace = stripped.indexOf("{");
+  const lastBrace = stripped.lastIndexOf("}");
+  if (firstBrace === -1 || lastBrace <= firstBrace) return null;
+
+  const slice = stripped.slice(firstBrace, lastBrace + 1);
+  const attempts = [slice, slice.replace(/,\s*([}\]])/g, "$1")];
+
+  for (const candidate of attempts) {
+    try {
+      const parsed = JSON.parse(candidate);
+      if (parsed && typeof parsed === "object") {
+        return parsed.recipe && typeof parsed.recipe === "object" ? parsed.recipe : parsed;
+      }
+    } catch {
+      // try next relaxed variant
+    }
+  }
+  return null;
+}
+
+export function extractRecipeJsonFromChatText(rawText: string): {
   cleanReply: string;
   extractedRecipe: any | null;
 } {
   let text = rawText || "";
   let extractedRecipe: any | null = null;
 
-  const tagMatch = text.match(/<RECIPE_JSON>\s*([\s\S]*?)\s*<\/RECIPE_JSON>/i);
-  if (tagMatch) {
-    const candidate = tagMatch[1]
-      .replace(/^```(?:json)?/i, "")
-      .replace(/```$/i, "")
-      .trim();
-    try {
-      extractedRecipe = JSON.parse(candidate);
-      text = text.replace(tagMatch[0], "").trim();
-      return { cleanReply: text, extractedRecipe };
-    } catch (e) {
-      console.warn("[Recipe Chat] Failed to parse <RECIPE_JSON> block:", e);
+  const closedTagMatch = text.match(/<RECIPE_JSON>\s*([\s\S]*?)\s*<\/RECIPE_JSON>/i);
+  if (closedTagMatch) {
+    const parsed = tryParseRelaxedJson(closedTagMatch[1]);
+    if (parsed && typeof parsed.title === "string" && parsed.title.trim()) {
+      extractedRecipe = parsed;
+    } else if (parsed) {
+      console.warn("[Recipe Chat] Parsed <RECIPE_JSON> block is missing a valid title.");
+    }
+    text = text.replace(closedTagMatch[0], "").trim();
+  } else {
+    const unclosedTagMatch = text.match(/<RECIPE_JSON>\s*([\s\S]*)$/i);
+    if (unclosedTagMatch) {
+      const parsed = tryParseRelaxedJson(unclosedTagMatch[1]);
+      if (parsed && typeof parsed.title === "string" && parsed.title.trim()) {
+        extractedRecipe = parsed;
+      }
+      text = text.replace(unclosedTagMatch[0], "").trim();
     }
   }
 
-  const fenceMatch = text.match(/```json\s*([\s\S]*?)\s*```/i);
-  if (fenceMatch) {
-    try {
-      const parsed = JSON.parse(fenceMatch[1].trim());
-      if (parsed && (parsed.title || parsed.ingredients || parsed.recipe)) {
-        extractedRecipe = parsed.recipe || parsed;
+  if (!extractedRecipe) {
+    const fenceMatch = text.match(/```json\s*([\s\S]*?)\s*```/i);
+    if (fenceMatch) {
+      const parsed = tryParseRelaxedJson(fenceMatch[1]);
+      if (
+        parsed &&
+        (parsed.title || parsed.ingredients) &&
+        typeof (parsed.title || "") === "string" &&
+        (!parsed.title || parsed.title.trim())
+      ) {
+        if (typeof parsed.title === "string" && parsed.title.trim()) {
+          extractedRecipe = parsed;
+        }
         text = text.replace(fenceMatch[0], "").trim();
       }
-    } catch {
-      // Ignore invalid fenced block and fall back to structured extractor
     }
   }
 
-  return { cleanReply: text.replace(/<\/?RECIPE_JSON>/gi, "").trim(), extractedRecipe };
+  return {
+    cleanReply: text.replace(/<\/?RECIPE_JSON>/gi, "").trim(),
+    extractedRecipe,
+  };
+}
+
+function getSafeVisiblePrefixLength(fullText: string): number {
+  const tag = "<recipe_json";
+  const lower = fullText.toLowerCase();
+  const fullIdx = lower.indexOf(tag);
+  if (fullIdx !== -1) {
+    return fullIdx;
+  }
+  const maxCheck = Math.min(tag.length - 1, lower.length);
+  for (let len = maxCheck; len >= 1; len--) {
+    if (lower.endsWith(tag.slice(0, len))) {
+      return lower.length - len;
+    }
+  }
+  return fullText.length;
 }
 
 app.post("/api/recipe-chat", async (req, res) => {
+  if (!isAuthorized(req)) {
+    return res.status(401).json({ error: "Přístup odepřen. Pouze přihlášený administrátor může používat Gemini AI." });
+  }
+  const ai = getAi();
+  if (!ai) {
+    return res.status(503).json({ error: "Gemini API klíč není na serveru nakonfigurován." });
+  }
+
+  const { messages, currentDraftRecipe } = req.body || {};
+  if (!Array.isArray(messages) || messages.length === 0) {
+    return res.status(400).json({ error: "Chybí zpráva pro Gemini chat." });
+  }
+
+  const historyMessages = messages.slice(0, -1);
+  const lastMessage = messages[messages.length - 1];
+  const lastParts: any[] = [
+    ...buildAttachmentParts(lastMessage.fileData, lastMessage.fileName, lastMessage.mimeType),
+  ];
+  if (lastMessage.text && lastMessage.text.trim()) {
+    lastParts.push({ text: lastMessage.text.trim() });
+  } else if (lastParts.length > 0) {
+    lastParts.push({
+      text: "Analyzuj přiložený soubor/obrázek, ověř osvědčené kuchařské postupy na internetu a navrhni nejlepší recept podle pěti pilířů AI Kuchařky se všemi časy procesů.",
+    });
+  }
+  if (lastParts.length === 0) {
+    return res.status(400).json({ error: "Zadejte text zprávy nebo přiložte soubor." });
+  }
+
+  const wantsStream =
+    req.body?.stream === true ||
+    String(req.headers.accept || "").toLowerCase().includes("application/x-ndjson");
+
+  let clientClosed = false;
+  const clientAbortController = new AbortController();
+  let heartbeatTimer: ReturnType<typeof setInterval> | null = null;
+
+  const writeEvent = (payload: Record<string, any>) => {
+    if (!wantsStream || clientClosed || res.writableEnded) return;
+    try {
+      res.write(JSON.stringify(payload) + "\n");
+    } catch {
+      clientClosed = true;
+    }
+  };
+
+  if (wantsStream) {
+    res.status(200);
+    res.setHeader("Content-Type", "application/x-ndjson; charset=utf-8");
+    res.setHeader("Cache-Control", "no-cache, no-transform");
+    res.setHeader("Connection", "keep-alive");
+    res.setHeader("X-Accel-Buffering", "no");
+    if (typeof (res as any).flushHeaders === "function") {
+      (res as any).flushHeaders();
+    }
+
+    res.on("close", () => {
+      if (!res.writableEnded) {
+        clientClosed = true;
+        clientAbortController.abort(new Error("Klient ukončil spojení."));
+      }
+    });
+
+    heartbeatTimer = setInterval(() => {
+      writeEvent({ type: "ping" });
+    }, 4000);
+
+    writeEvent({
+      type: "status",
+      message: "Prohledávám ověřené recepty na internetu...",
+    });
+  }
+
   try {
-    if (!isAuthorized(req)) {
-      return res.status(401).json({ error: "Přístup odepřen. Pouze přihlášený administrátor může používat Gemini AI." });
-    }
-    const ai = getAi();
-    if (!ai) {
-      return res.status(503).json({ error: "Gemini API klíč není na serveru nakonfigurován." });
-    }
-
-    const { messages, currentDraftRecipe } = req.body || {};
-    if (!Array.isArray(messages) || messages.length === 0) {
-      return res.status(400).json({ error: "Chybí zpráva pro Gemini chat." });
-    }
-
     const draftContext = currentDraftRecipe
       ? `\n\nAKTUÁLNÍ ROZPRACOVANÝ NÁVRH RECEPTU (pokud uživatel žádá úpravu, vycházej z tohoto návrhu a aktualizuj ho):\n${JSON.stringify(currentDraftRecipe, null, 2)}`
       : "";
@@ -686,67 +1067,86 @@ FORMÁT ODPOVĚDI:
   title, summary, category, cookingTime, estimatedCookingTime, difficulty ('Snadné' | 'Střední' | 'Složité'), applianceType, applianceTips, expertJustification, ingredients (pole řetězců s množstvím), instructions (pole řetězců s konkrétními časy procesů a BEZ gramů/ml/kusů).
 - Pokud uživatel jen pokládá obecnou otázku bez žádosti o návrh/úpravu receptu, tag <RECIPE_JSON> nepřipojuj.${draftContext}`;
 
-    const historyMessages = messages.slice(0, -1);
-    const lastMessage = messages[messages.length - 1];
+    const contents = buildSanitizedContents(historyMessages, lastParts);
 
-    const history = historyMessages.map((m: any) => {
-      const parts: any[] = [];
-      const textVal = (m.text || "").trim();
-      const attachmentNote = m.fileName ? `[Přiložený soubor: ${m.fileName}]` : "";
-      const combinedText = [textVal, attachmentNote].filter(Boolean).join("\n");
-      if (combinedText) {
-        parts.push({ text: combinedText });
+    let rawAccum = "";
+    let sentVisibleLen = 0;
+
+    const handleStreamDelta = (delta: string) => {
+      rawAccum += delta;
+      const visibleLen = getSafeVisiblePrefixLength(rawAccum);
+      if (visibleLen > sentVisibleLen) {
+        const safeChunk = rawAccum.slice(sentVisibleLen, visibleLen);
+        sentVisibleLen = visibleLen;
+        writeEvent({ type: "delta", text: safeChunk });
       }
-      if (parts.length === 0) {
-        parts.push({ text: "..." });
-      }
-      return {
-        role: m.role === "model" ? "model" : "user",
-        parts,
-      };
-    });
+    };
 
-    const lastParts: any[] = [
-      ...buildAttachmentParts(lastMessage.fileData, lastMessage.fileName, lastMessage.mimeType),
-    ];
-    if (lastMessage.text && lastMessage.text.trim()) {
-      lastParts.push({ text: lastMessage.text.trim() });
-    } else if (lastParts.length > 0) {
-      lastParts.push({
-        text: "Analyzuj přiložený soubor/obrázek, ověř osvědčené kuchařské postupy na internetu a navrhni nejlepší recept podle pěti pilířů AI Kuchařky se všemi časy procesů.",
-      });
-    }
+    const handleResetStream = () => {
+      rawAccum = "";
+      sentVisibleLen = 0;
+      writeEvent({ type: "reset_stream" });
+    };
 
-    if (lastParts.length === 0) {
-      return res.status(400).json({ error: "Zadejte text zprávy nebo přiložte soubor." });
-    }
-
-    // Grounded AI Chat with live Google Search (with graceful fallback without search tool)
-    let response: any;
-    let modelUsed = GEMINI_MODELS[0];
+    let streamResult: {
+      text: string;
+      groundingChunks: any[];
+      webSearchQueries: string[];
+      modelUsed: string;
+    };
     let usedSearchFallback = false;
+
     try {
-      const chatRes = await sendChatWithRetry(ai, history, lastParts, {
-        systemInstruction,
-        tools: [{ googleSearch: {} }],
-      });
-      response = chatRes.response;
-      modelUsed = chatRes.modelUsed;
+      streamResult = await streamContentsWithRetry(
+        ai,
+        contents,
+        {
+          systemInstruction,
+          tools: [{ googleSearch: {} }],
+        },
+        {
+          models: ["gemini-helium", "gemini-4-hydrogen"],
+          timeoutMs: 35_000,
+          retries: 1,
+          externalSignal: clientAbortController.signal,
+          stopOnSearchError: true,
+          onDelta: handleStreamDelta,
+          onResetStream: handleResetStream,
+        }
+      );
     } catch (searchErr: any) {
-      console.warn("[Recipe Chat] Google Search grounding failed, retrying without tools:", searchErr?.message);
+      if (clientClosed || clientAbortController.signal.aborted) {
+        return;
+      }
+      console.warn(
+        "[Recipe Chat] Google Search grounding failed, retrying without tools:",
+        searchErr?.message
+      );
       usedSearchFallback = true;
-      const fallbackRes = await sendChatWithRetry(ai, history, lastParts, {
-        systemInstruction,
+      handleResetStream();
+      writeEvent({
+        type: "status",
+        message: "Vyhledávání na internetu je nedostupné, sestavuji recept podle 5 pilířů...",
       });
-      response = fallbackRes.response;
-      modelUsed = fallbackRes.modelUsed;
+      streamResult = await streamContentsWithRetry(
+        ai,
+        contents,
+        { systemInstruction },
+        {
+          models: GEMINI_MODELS,
+          timeoutMs: 35_000,
+          retries: 1,
+          externalSignal: clientAbortController.signal,
+          onDelta: handleStreamDelta,
+          onResetStream: handleResetStream,
+        }
+      );
     }
 
-    const rawReply = response.text || "";
-    const groundingMeta = response.candidates?.[0]?.groundingMetadata;
-    const rawChunks = groundingMeta?.groundingChunks || [];
+    const rawReply = streamResult.text || "";
+    const modelUsed = streamResult.modelUsed;
     const sourcesMap = new Map<string, { title: string; uri: string }>();
-    for (const chunk of rawChunks) {
+    for (const chunk of streamResult.groundingChunks || []) {
       const uri = chunk?.web?.uri;
       if (uri && !sourcesMap.has(uri)) {
         sourcesMap.set(uri, {
@@ -756,8 +1156,8 @@ FORMÁT ODPOVĚDI:
       }
     }
     const sources = Array.from(sourcesMap.values()).slice(0, 8);
-    const searchQueries = Array.isArray(groundingMeta?.webSearchQueries)
-      ? groundingMeta.webSearchQueries
+    const searchQueries = Array.isArray(streamResult.webSearchQueries)
+      ? streamResult.webSearchQueries
       : [];
 
     let { cleanReply, extractedRecipe } = extractRecipeJsonFromChatText(rawReply);
@@ -768,38 +1168,50 @@ FORMÁT ODPOVĚDI:
       /(suroviny|ingredience|postup|příprav|recept)/i.test(cleanReply);
 
     if (!extractedRecipe && looksLikeRecipeProposal && cleanReply.length > 120) {
+      writeEvent({
+        type: "status",
+        message: "Dokončuji strukturu receptu (suroviny a časy)...",
+      });
       try {
-        const { response: extractRes } = await generateContentWithRetry(ai, {
-          contents: `Uživatel napsal: "${lastMessage.text || "(příloha)"}"\n\nOdpověď kuchařského asistenta:\n${cleanReply}${draftContext}\n\nPokud odpověď asistenta obsahuje návrh nebo úpravu konkrétního receptu, extrahuj jej do JSON podle zadaného schématu (včetně 5 pilířů, časů u všech kroků a bez váhových údajů v instructions). Pokud jde jen o obecnou konverzaci bez návrhu receptu, nastav hasRecipeProposal na false.`,
-          config: {
-            systemInstruction: `Extrahuj strukturovaný recept do JSON podle pravidel AI Kuchařky.\n${FIVE_PILLARS_INSTRUCTIONS}`,
-            responseMimeType: "application/json",
-            responseSchema: {
-              type: Type.OBJECT,
-              required: ["hasRecipeProposal"],
-              properties: {
-                hasRecipeProposal: { type: Type.BOOLEAN },
-                recipe: {
-                  type: Type.OBJECT,
-                  nullable: true,
-                  properties: {
-                    title: { type: Type.STRING },
-                    summary: { type: Type.STRING },
-                    category: { type: Type.STRING },
-                    cookingTime: { type: Type.STRING },
-                    estimatedCookingTime: { type: Type.STRING },
-                    difficulty: { type: Type.STRING },
-                    applianceType: { type: Type.STRING },
-                    applianceTips: { type: Type.STRING },
-                    expertJustification: { type: Type.STRING },
-                    ingredients: { type: Type.ARRAY, items: { type: Type.STRING } },
-                    instructions: { type: Type.ARRAY, items: { type: Type.STRING } },
+        const { response: extractRes } = await generateContentWithRetry(
+          ai,
+          {
+            contents: `Uživatel napsal: "${lastMessage.text || "(příloha)"}"\n\nOdpověď kuchařského asistenta:\n${cleanReply}${draftContext}\n\nPokud odpověď asistenta obsahuje návrh nebo úpravu konkrétního receptu, extrahuj jej do JSON podle zadaného schématu (včetně 5 pilířů, časů u všech kroků a bez váhových údajů v instructions). Pokud jde jen o obecnou konverzaci bez návrhu receptu, nastav hasRecipeProposal na false.`,
+            config: {
+              systemInstruction: `Extrahuj strukturovaný recept do JSON podle pravidel AI Kuchařky.\n${FIVE_PILLARS_INSTRUCTIONS}`,
+              responseMimeType: "application/json",
+              responseSchema: {
+                type: Type.OBJECT,
+                required: ["hasRecipeProposal"],
+                properties: {
+                  hasRecipeProposal: { type: Type.BOOLEAN },
+                  recipe: {
+                    type: Type.OBJECT,
+                    properties: {
+                      title: { type: Type.STRING },
+                      summary: { type: Type.STRING },
+                      category: { type: Type.STRING },
+                      cookingTime: { type: Type.STRING },
+                      estimatedCookingTime: { type: Type.STRING },
+                      difficulty: { type: Type.STRING },
+                      applianceType: { type: Type.STRING },
+                      applianceTips: { type: Type.STRING },
+                      expertJustification: { type: Type.STRING },
+                      ingredients: { type: Type.ARRAY, items: { type: Type.STRING } },
+                      instructions: { type: Type.ARRAY, items: { type: Type.STRING } },
+                    },
                   },
                 },
               },
             },
           },
-        });
+          {
+            preferMinimalThinking: true,
+            timeoutMs: 25_000,
+            retries: 1,
+            externalSignal: clientAbortController.signal,
+          }
+        );
         const extractedObj = parseAiJson(extractRes.text);
         if (extractedObj?.hasRecipeProposal && extractedObj?.recipe?.title) {
           extractedRecipe = extractedObj.recipe;
@@ -810,13 +1222,26 @@ FORMÁT ODPOVĚDI:
     }
 
     const normalizedRecipe =
-      extractedRecipe && extractedRecipe.title
+      extractedRecipe && typeof extractedRecipe.title === "string" && extractedRecipe.title.trim()
         ? normalizeRecipePayload(extractedRecipe, currentDraftRecipe?.id)
         : null;
 
     const finalReply = usedSearchFallback
       ? `${cleanReply || "Připravil jsem pro vás návrh receptu podle pěti pilířů."}\n\nℹ️ Poznámka: Vyhledávání na internetu (Google Search) bylo dočasně nedostupné, odpověď byla sestavena bez živých webových zdrojů.`
       : cleanReply || "Připravil jsem pro vás návrh receptu na základě receptů z internetu a pěti pilířů.";
+
+    if (wantsStream) {
+      writeEvent({
+        type: "result",
+        reply: finalReply,
+        recipe: normalizedRecipe,
+        sources,
+        searchQueries,
+        modelUsed,
+      });
+      if (!res.writableEnded) res.end();
+      return;
+    }
 
     return res.json({
       reply: finalReply,
@@ -827,7 +1252,18 @@ FORMÁT ODPOVĚDI:
     });
   } catch (err: any) {
     console.error("[Recipe Chat Error]:", err);
-    return res.status(500).json({ error: err.message || "Chyba při komunikaci s Gemini chatem." });
+    const msg = err?.message || "Chyba při komunikaci s Gemini chatem.";
+    if (wantsStream && res.headersSent) {
+      writeEvent({ type: "error", error: msg });
+      if (!res.writableEnded) res.end();
+      return;
+    }
+    return res.status(500).json({ error: msg });
+  } finally {
+    if (heartbeatTimer) {
+      clearInterval(heartbeatTimer);
+      heartbeatTimer = null;
+    }
   }
 });
 

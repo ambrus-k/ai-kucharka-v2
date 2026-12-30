@@ -1031,13 +1031,59 @@ export default function App() {
     sources?: Array<{ title: string; uri: string }>;
     searchQueries?: string[];
   };
+  type FailedChatPayload = {
+    text: string;
+    fileData: string | null;
+    fileName: string | null;
+    mimeType: string | null;
+    fileSize: string | null;
+  };
   const [chatMessages, setChatMessages] = useState<RecipeChatMessage[]>([]);
   const [chatInput, setChatInput] = useState("");
   const [isChatLoading, setIsChatLoading] = useState(false);
+  const [chatStatusText, setChatStatusText] = useState("");
+  const [chatStreamingText, setChatStreamingText] = useState("");
+  const [lastFailedChatPayload, setLastFailedChatPayload] = useState<FailedChatPayload | null>(null);
   const [chatDraftRecipe, setChatDraftRecipe] = useState<Recipe | null>(null);
   const [isConfirmingChatRecipe, setIsConfirmingChatRecipe] = useState(false);
   const chatScrollRef = useRef<HTMLDivElement | null>(null);
+  const chatAbortControllerRef = useRef<AbortController | null>(null);
+  const chatRequestIdRef = useRef(0);
   const modalCameraInputRef = useRef<HTMLInputElement | null>(null);
+
+  const abortActiveChatRequest = () => {
+    chatRequestIdRef.current += 1;
+    if (chatAbortControllerRef.current) {
+      try {
+        chatAbortControllerRef.current.abort();
+      } catch {
+        // ignore abort errors
+      }
+      chatAbortControllerRef.current = null;
+    }
+  };
+
+  const formatChatNetworkError = (err: any, didTimeout = false): string => {
+    if (didTimeout || err?.name === "TimeoutError") {
+      return "Generování receptu trvalo příliš dlouho a spojení vypršelo. Klikněte na „Zkusit znovu“.";
+    }
+    const rawMsg = String(err?.message || "").trim();
+    const lower = rawMsg.toLowerCase();
+    if (
+      lower.includes("failed to fetch") ||
+      lower.includes("load failed") ||
+      lower.includes("networkerror") ||
+      lower.includes("network request failed") ||
+      lower.includes("err_network") ||
+      lower.includes("err_internet_disconnected")
+    ) {
+      return "Spojení se serverem bylo přerušeno (pravděpodobně krátký výpadek sítě nebo uspání tabletu). Klikněte na „Zkusit znovu“.";
+    }
+    if (err?.name === "AbortError") {
+      return "Požadavek byl přerušen. Klikněte na „Zkusit znovu“.";
+    }
+    return rawMsg || "Chyba při komunikaci s Gemini chatem.";
+  };
 
   const defaultCategories = useMemo(() => ["Maso", "Pečivo", "Polévky", "Sladká jídla a moučníky", "Ostatní"], []);
 
@@ -2118,9 +2164,13 @@ export default function App() {
     setAddExpertJustification("");
     setAddFormError(null);
     setAddAiText("");
+    abortActiveChatRequest();
     setChatMessages([]);
     setChatInput("");
     setChatDraftRecipe(null);
+    setChatStatusText("");
+    setChatStreamingText("");
+    setLastFailedChatPayload(null);
     setIsChatLoading(false);
     setIsConfirmingChatRecipe(false);
     removeFile();
@@ -2224,8 +2274,7 @@ export default function App() {
 
       const updatedRecipes = [newRecipe, ...recipes];
       const savedOnline = await saveRecipesToStorage(updatedRecipes, newRecipe);
-      setSelectedRecipe(newRecipe);
-      setShowAddRecipeModal(false);
+      navigateToRecipe(newRecipe, true);
       
       if (savedOnline) {
         const toastId = Date.now().toString();
@@ -2247,28 +2296,56 @@ export default function App() {
   };
 
   useEffect(() => {
+    if (!showAddRecipeModal) {
+      abortActiveChatRequest();
+      setIsChatLoading(false);
+      setChatStatusText("");
+      setChatStreamingText("");
+      setLastFailedChatPayload(null);
+    }
+  }, [showAddRecipeModal]);
+
+  useEffect(() => {
+    return () => {
+      abortActiveChatRequest();
+    };
+  }, []);
+
+  useEffect(() => {
     if (chatScrollRef.current) {
       chatScrollRef.current.scrollTop = chatScrollRef.current.scrollHeight;
     }
-  }, [chatMessages, isChatLoading, chatDraftRecipe]);
+  }, [chatMessages, isChatLoading, chatStreamingText, chatStatusText, chatDraftRecipe]);
 
-  const handleSendChatMessage = async (overrideText?: string) => {
+  const handleSendChatMessage = async (
+    overrideText?: string,
+    retryPayload?: FailedChatPayload
+  ) => {
     if (!isAdmin) {
       navigateToLoginModal();
       return;
     }
+    if (isChatLoading) return;
 
-    const textToSend = (overrideText !== undefined ? overrideText : chatInput).trim();
-    if (!textToSend && !fileData) {
+    const textToSend = (
+      retryPayload
+        ? retryPayload.text
+        : overrideText !== undefined
+        ? overrideText
+        : chatInput
+    ).trim();
+    const stagedFileData = retryPayload ? retryPayload.fileData : fileData;
+    const stagedFileName = retryPayload ? retryPayload.fileName : fileName;
+    const stagedMimeType = retryPayload ? retryPayload.mimeType : mimeType;
+    const stagedFileSize = retryPayload ? retryPayload.fileSize : fileSize;
+
+    if (!textToSend && !stagedFileData) {
       setAddFormError("Napište zprávu pro Gemini nebo přiložte obrázek / soubor.");
       return;
     }
 
     setAddFormError(null);
-    const stagedFileData = fileData;
-    const stagedFileName = fileName;
-    const stagedMimeType = mimeType;
-    const stagedFileSize = fileSize;
+    setLastFailedChatPayload(null);
 
     const isImg = Boolean(
       stagedMimeType?.startsWith("image/") ||
@@ -2278,7 +2355,11 @@ export default function App() {
     const newUserMsg: RecipeChatMessage = {
       id: `u-${Date.now()}`,
       role: "user",
-      text: textToSend || (stagedFileName ? `Prosím analyzuj přiložený soubor "${stagedFileName}" podle 5 pilířů.` : ""),
+      text:
+        textToSend ||
+        (stagedFileName
+          ? `Prosím analyzuj přiložený soubor "${stagedFileName}" podle 5 pilířů.`
+          : ""),
       attachment: stagedFileName
         ? {
             fileName: stagedFileName,
@@ -2290,11 +2371,31 @@ export default function App() {
         : undefined,
     };
 
-    const nextMessages = [...chatMessages, newUserMsg];
+    const previousMessages = chatMessages;
+    const nextMessages = [...previousMessages, newUserMsg];
     setChatMessages(nextMessages);
-    if (overrideText === undefined) setChatInput("");
-    removeFile();
+    if (!retryPayload && overrideText === undefined) {
+      setChatInput("");
+    } else if (retryPayload && chatInput.trim() === retryPayload.text) {
+      setChatInput("");
+    }
+    if (!retryPayload) {
+      removeFile();
+    }
+
     setIsChatLoading(true);
+    setChatStatusText("Připojuji se ke Gemini AI...");
+    setChatStreamingText("");
+
+    abortActiveChatRequest();
+    const requestId = chatRequestIdRef.current;
+    const controller = new AbortController();
+    chatAbortControllerRef.current = controller;
+    let didTimeout = false;
+    const clientTimeoutId = setTimeout(() => {
+      didTimeout = true;
+      controller.abort();
+    }, 180_000);
 
     try {
       const apiMessages = nextMessages.map((m, idx) => {
@@ -2312,20 +2413,95 @@ export default function App() {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
+          Accept: "application/x-ndjson",
           "x-admin-password": adminPassword,
         },
         body: JSON.stringify({
           messages: apiMessages,
           currentDraftRecipe: chatDraftRecipe,
           adminPassword,
+          stream: true,
         }),
+        signal: controller.signal,
       });
 
       if (!response.ok) {
-        throw new Error(await readApiError(response, "Chyba serveru při komunikaci s Gemini chatem."));
+        throw new Error(
+          await readApiError(response, "Chyba serveru při komunikaci s Gemini chatem.")
+        );
       }
 
-      const data = await response.json();
+      let data: any = null;
+      const contentType = (response.headers.get("content-type") || "").toLowerCase();
+
+      const processNdjsonLine = (rawLine: string) => {
+        const trimmed = rawLine.trim();
+        if (!trimmed) return;
+        let evt: any;
+        try {
+          evt = JSON.parse(trimmed);
+        } catch {
+          return;
+        }
+        if (chatRequestIdRef.current !== requestId) return;
+        if (evt.type === "ping") {
+          return;
+        } else if (evt.type === "status") {
+          if (typeof evt.message === "string" && evt.message.trim()) {
+            setChatStatusText(evt.message.trim());
+          }
+        } else if (evt.type === "reset_stream") {
+          setChatStreamingText("");
+        } else if (evt.type === "delta" && typeof evt.text === "string") {
+          setChatStreamingText((prev) => prev + evt.text);
+        } else if (evt.type === "result") {
+          data = evt;
+        } else if (evt.type === "error") {
+          throw new Error(evt.error || "Chyba při komunikaci s Gemini chatem.");
+        }
+      };
+
+      if (contentType.includes("application/x-ndjson")) {
+        if (response.body && typeof response.body.getReader === "function") {
+          const reader = response.body.getReader();
+          const decoder = new TextDecoder("utf-8");
+          let buffer = "";
+          while (true) {
+            const { value, done } = await reader.read();
+            if (done) break;
+            if (chatRequestIdRef.current !== requestId) {
+              reader.cancel().catch(() => {});
+              return;
+            }
+            buffer += decoder.decode(value, { stream: true });
+            const lines = buffer.split("\n");
+            buffer = lines.pop() ?? "";
+            for (const line of lines) {
+              processNdjsonLine(line);
+            }
+          }
+          buffer += decoder.decode();
+          if (buffer.trim()) {
+            processNdjsonLine(buffer);
+          }
+        } else {
+          const fullBody = await response.text();
+          for (const line of fullBody.split("\n")) {
+            processNdjsonLine(line);
+          }
+        }
+
+        if (!data) {
+          throw new Error(
+            "Odpověď serveru byla přerušena před dokončením. Zkuste akci zopakovat."
+          );
+        }
+      } else {
+        data = await response.json();
+      }
+
+      if (chatRequestIdRef.current !== requestId) return;
+
       const proposed: Recipe | null = data.recipe || null;
       if (proposed) {
         setChatDraftRecipe(proposed);
@@ -2340,12 +2516,63 @@ export default function App() {
         searchQueries: Array.isArray(data.searchQueries) ? data.searchQueries : [],
       };
       setChatMessages((prev) => [...prev, modelMsg]);
+      setLastFailedChatPayload(null);
     } catch (err: any) {
-      console.error(err);
-      setAddFormError(err.message || "Chyba při komunikaci s Gemini chatem.");
+      if (chatRequestIdRef.current !== requestId) return;
+      console.error("[Recipe Chat Client Error]:", err);
+      setChatMessages(previousMessages);
+      const retryData: FailedChatPayload = {
+        text: textToSend,
+        fileData: stagedFileData,
+        fileName: stagedFileName,
+        mimeType: stagedMimeType,
+        fileSize: stagedFileSize,
+      };
+      setLastFailedChatPayload(retryData);
+      if (textToSend) {
+        setChatInput((prev) => (prev.trim() ? prev : textToSend));
+      }
+      setAddFormError(formatChatNetworkError(err, didTimeout));
     } finally {
-      setIsChatLoading(false);
+      clearTimeout(clientTimeoutId);
+      if (chatAbortControllerRef.current === controller) {
+        chatAbortControllerRef.current = null;
+      }
+      if (chatRequestIdRef.current === requestId) {
+        setIsChatLoading(false);
+        setChatStatusText("");
+        setChatStreamingText("");
+      }
     }
+  };
+
+  const coerceRecipeStringList = (arr: unknown): string[] => {
+    if (!Array.isArray(arr)) return [];
+    const out: string[] = [];
+    for (const item of arr) {
+      if (typeof item === "string") {
+        const trimmed = item.trim();
+        if (trimmed) out.push(trimmed);
+      } else if (item && typeof item === "object") {
+        const obj = item as Record<string, unknown>;
+        const fromParts = [obj.amount, obj.unit, obj.name]
+          .filter((v) => v !== null && v !== undefined && String(v).trim() !== "")
+          .map((v) => String(v).trim())
+          .join(" ");
+        const candidate =
+          fromParts ||
+          toSafeString(obj.text) ||
+          toSafeString(obj.step) ||
+          toSafeString(obj.description) ||
+          toSafeString(obj.title);
+        const trimmed = candidate.trim();
+        if (trimmed) out.push(trimmed);
+      } else if (item !== null && item !== undefined) {
+        const trimmed = toSafeString(item).trim();
+        if (trimmed) out.push(trimmed);
+      }
+    }
+    return out;
   };
 
   const handleConfirmChatRecipe = async () => {
@@ -2355,14 +2582,44 @@ export default function App() {
     }
     if (!chatDraftRecipe) return;
 
+    const cleanTitle = toSafeString(chatDraftRecipe.title).trim();
+    const cleanIngredients = coerceRecipeStringList(chatDraftRecipe.ingredients);
+    const cleanInstructions = coerceRecipeStringList(chatDraftRecipe.instructions);
+
+    if (!cleanTitle) {
+      setAddFormError("Návrh receptu nemá název. Požádejte Gemini o doplnění.");
+      return;
+    }
+    if (cleanIngredients.length === 0 && cleanInstructions.length === 0) {
+      setAddFormError("Návrh receptu neobsahuje suroviny ani postup. Požádejte Gemini o doplnění.");
+      return;
+    }
+
     setIsConfirmingChatRecipe(true);
     setAddFormError(null);
     try {
       const nowIso = new Date().toISOString();
+      const rawDiff = toSafeString(chatDraftRecipe.difficulty);
+      const validDifficulty: "Snadné" | "Střední" | "Složité" =
+        rawDiff === "Snadné" || rawDiff === "Složité" ? rawDiff : "Střední";
+      const cleanCookingTime = toSafeString(chatDraftRecipe.cookingTime).trim() || "30 min";
+
       const finalRecipe: Recipe = {
         ...chatDraftRecipe,
-        id: chatDraftRecipe.id || "recipe-ai-" + Date.now(),
-        createdAt: chatDraftRecipe.createdAt || nowIso,
+        id: toSafeString(chatDraftRecipe.id).trim() || "recipe-ai-" + Date.now(),
+        title: cleanTitle,
+        summary: toSafeString(chatDraftRecipe.summary).trim(),
+        category: toSafeString(chatDraftRecipe.category).trim() || "Ostatní",
+        cookingTime: cleanCookingTime,
+        estimatedCookingTime:
+          toSafeString(chatDraftRecipe.estimatedCookingTime).trim() || cleanCookingTime,
+        difficulty: validDifficulty,
+        applianceType: toSafeString(chatDraftRecipe.applianceType).trim() || "Sporák",
+        applianceTips: toSafeString(chatDraftRecipe.applianceTips).trim(),
+        expertJustification: toSafeString(chatDraftRecipe.expertJustification).trim(),
+        ingredients: cleanIngredients,
+        instructions: cleanInstructions,
+        createdAt: toSafeString(chatDraftRecipe.createdAt).trim() || nowIso,
         updatedAt: nowIso,
       };
 
@@ -2371,12 +2628,12 @@ export default function App() {
         ...recipes.filter((r) => r.id !== finalRecipe.id),
       ];
       const savedOnline = await saveRecipesToStorage(updatedRecipes, finalRecipe);
-      setSelectedRecipe(finalRecipe);
-      setShowAddRecipeModal(false);
       setChatMessages([]);
       setChatDraftRecipe(null);
       setChatInput("");
+      setLastFailedChatPayload(null);
       removeFile();
+      navigateToRecipe(finalRecipe, true);
 
       if (savedOnline) {
         const toastId = Date.now().toString();
@@ -3989,8 +4246,8 @@ ${separator}`;
       file.type.startsWith("image/") ||
       /\.(jpe?g|png|webp|gif|bmp|heic|heif)$/i.test(file.name || "");
 
-    if (!isImageFile && file.size > 3.2 * 1024 * 1024) {
-      const err = "Dokument nebo textový soubor je příliš velký (limit je 3,2 MB pro spolehlivé nahrání).";
+    if (!isImageFile && file.size > 2.6 * 1024 * 1024) {
+      const err = "Dokument nebo textový soubor je příliš velký (limit je 2,6 MB pro spolehlivé nahrání).";
       setErrorMessage(err);
       setAddFormError(err);
       return;
@@ -4055,10 +4312,41 @@ ${separator}`;
             const estimatedBytes = Math.round((base64Part.length * 3) / 4);
             URL.revokeObjectURL(objectUrl);
 
-            if (estimatedBytes > 3.2 * 1024 * 1024) {
-              const lowerQualityUrl = canvas.toDataURL("image/jpeg", 0.65);
+            if (estimatedBytes > 2.2 * 1024 * 1024) {
+              const lowerQualityUrl = canvas.toDataURL("image/jpeg", 0.62);
               const lowerBase64 = lowerQualityUrl.split(",")[1] || "";
               const lowerBytes = Math.round((lowerBase64.length * 3) / 4);
+              if (lowerBytes > 2.2 * 1024 * 1024) {
+                const smallMaxDim = 1200;
+                let sW = img.naturalWidth || img.width;
+                let sH = img.naturalHeight || img.height;
+                if (sW > smallMaxDim || sH > smallMaxDim) {
+                  if (sW >= sH) {
+                    sH = Math.round((sH * smallMaxDim) / sW);
+                    sW = smallMaxDim;
+                  } else {
+                    sW = Math.round((sW * smallMaxDim) / sH);
+                    sH = smallMaxDim;
+                  }
+                }
+                const smallCanvas = document.createElement("canvas");
+                smallCanvas.width = sW;
+                smallCanvas.height = sH;
+                const smallCtx = smallCanvas.getContext("2d");
+                if (smallCtx) {
+                  smallCtx.fillStyle = "#FFFFFF";
+                  smallCtx.fillRect(0, 0, sW, sH);
+                  smallCtx.drawImage(img, 0, 0, sW, sH);
+                  const smallestUrl = smallCanvas.toDataURL("image/jpeg", 0.6);
+                  const smallestBase64 = smallestUrl.split(",")[1] || "";
+                  const smallestBytes = Math.round((smallestBase64.length * 3) / 4);
+                  setFileName(file.name.replace(/\.[^.]+$/, "") + ".jpg");
+                  setMimeType("image/jpeg");
+                  setFileSize(formatFileSize(smallestBytes));
+                  setFileData(smallestUrl);
+                  return;
+                }
+              }
               setFileName(file.name.replace(/\.[^.]+$/, "") + ".jpg");
               setMimeType("image/jpeg");
               setFileSize(formatFileSize(lowerBytes));
@@ -8407,7 +8695,7 @@ ${separator}`;
       {/* MODAL OKNO: VYTVOŘIT NOVÝ RECEPT */}
       {showAddRecipeModal && (
         <div className="fixed inset-0 z-[9980] flex items-center justify-center p-3 sm:p-5 bg-black/60 backdrop-blur-xs no-print animate-fade-in overflow-y-auto">
-          <div className="bg-[#FDFCF7] border border-[#E8E8E1] rounded-2xl shadow-2xl w-full max-w-4xl max-h-[90vh] my-auto overflow-hidden flex flex-col">
+          <div className="bg-[#FDFCF7] border border-[#E8E8E1] rounded-2xl shadow-2xl w-full max-w-4xl max-h-[92dvh] my-auto overflow-hidden flex flex-col">
             
             {/* Header */}
             <div className="bg-[#1B4332] p-4 sm:p-5 text-white flex items-center justify-between shrink-0">
@@ -8471,9 +8759,20 @@ ${separator}`;
 
             {/* Error Banner */}
             {addFormError && (
-              <div className="bg-red-50 border-b border-red-200 text-red-800 p-3.5 px-6 text-xs font-bold flex items-center gap-2 shrink-0 animate-fade-in">
-                <AlertCircle className="h-4 w-4 text-red-600 shrink-0" />
-                <span>{addFormError}</span>
+              <div className="bg-red-50 border-b border-red-200 text-red-800 p-3.5 px-4 sm:px-6 text-xs font-bold flex flex-wrap items-center justify-between gap-2 shrink-0 animate-fade-in">
+                <div className="flex items-center gap-2 min-w-0 flex-1">
+                  <AlertCircle className="h-4 w-4 text-red-600 shrink-0" />
+                  <span className="break-words">{addFormError}</span>
+                </div>
+                {addRecipeTab === "ai" && lastFailedChatPayload && !isChatLoading && (
+                  <button
+                    type="button"
+                    onClick={() => handleSendChatMessage(undefined, lastFailedChatPayload)}
+                    className="px-3 py-1.5 bg-red-600 hover:bg-red-700 text-white rounded-lg text-[11px] font-bold transition-colors cursor-pointer shrink-0 min-h-[34px]"
+                  >
+                    Zkusit znovu
+                  </button>
+                )}
               </div>
             )}
 
@@ -8775,7 +9074,7 @@ ${separator}`;
                   onDragOver={handleModalDrag}
                   onDragLeave={handleModalDrag}
                   onDrop={handleModalDrop}
-                  className={`flex flex-col gap-3 min-h-[420px] rounded-2xl transition-all ${
+                  className={`flex flex-col gap-3 min-h-[260px] rounded-2xl transition-all ${
                     modalDragActive ? "ring-2 ring-[#1B4332] bg-emerald-50/40" : ""
                   }`}
                 >
@@ -8794,6 +9093,12 @@ ${separator}`;
                       <button
                         type="button"
                         onClick={() => {
+                          abortActiveChatRequest();
+                          setIsChatLoading(false);
+                          setChatStatusText("");
+                          setChatStreamingText("");
+                          setLastFailedChatPayload(null);
+                          setAddFormError(null);
                           setChatMessages([]);
                           setChatDraftRecipe(null);
                           setChatInput("");
@@ -8809,7 +9114,7 @@ ${separator}`;
                   {/* Conversation Area */}
                   <div
                     ref={chatScrollRef}
-                    className="flex-1 bg-white border border-[#E8E8E1] rounded-2xl p-3.5 sm:p-4 space-y-3 overflow-y-auto max-h-[38vh] sm:max-h-[42vh]"
+                    className="flex-1 bg-white border border-[#E8E8E1] rounded-2xl p-3.5 sm:p-4 space-y-3 overflow-y-auto max-h-[36dvh] sm:max-h-[42dvh]"
                   >
                     {chatMessages.length === 0 ? (
                       <div className="py-4 text-center space-y-3">
@@ -8905,10 +9210,22 @@ ${separator}`;
                     )}
 
                     {isChatLoading && (
-                      <div className="flex justify-start">
-                        <div className="bg-[#F5F5F0] border border-[#E8E8E1] rounded-2xl rounded-bl-sm px-4 py-2.5 text-xs text-[#1B4332] font-semibold flex items-center gap-2">
-                          <Sparkles className="h-4 w-4 text-[#D97706] animate-spin shrink-0" />
-                          <span>Gemini prohledává recepty na internetu a analyzuje je podle 5 pilířů...</span>
+                      <div className="space-y-2">
+                        {chatStreamingText && (
+                          <div className="flex justify-start">
+                            <div className="max-w-[88%] sm:max-w-[82%] rounded-2xl rounded-bl-sm px-3.5 py-2.5 text-xs sm:text-sm bg-[#F5F5F0] text-[#2C2C2C] border border-[#E8E8E1]">
+                              <p className="whitespace-pre-wrap leading-relaxed">{chatStreamingText}</p>
+                            </div>
+                          </div>
+                        )}
+                        <div className="flex justify-start">
+                          <div className="bg-[#F5F5F0] border border-[#E8E8E1] rounded-2xl rounded-bl-sm px-4 py-2.5 text-xs text-[#1B4332] font-semibold flex items-center gap-2">
+                            <Sparkles className="h-4 w-4 text-[#D97706] animate-spin shrink-0" />
+                            <span>
+                              {chatStatusText ||
+                                "Gemini prohledává recepty na internetu a analyzuje je podle 5 pilířů..."}
+                            </span>
+                          </div>
                         </div>
                       </div>
                     )}
@@ -9075,7 +9392,7 @@ ${separator}`;
                           type="button"
                           onClick={() => modalCameraInputRef.current?.click()}
                           disabled={isChatLoading}
-                          className="px-3 py-2.5 bg-[#F5F5F0] hover:bg-amber-50 text-[#1B4332] border border-[#E8E8E1] rounded-xl text-xs font-bold transition-all cursor-pointer flex items-center gap-1.5"
+                          className="min-h-[42px] px-3 py-2.5 bg-[#F5F5F0] hover:bg-amber-50 text-[#1B4332] border border-[#E8E8E1] rounded-xl text-xs font-bold transition-all cursor-pointer flex items-center gap-1.5"
                           title="Vyfotit recept fotoaparátem"
                         >
                           <Camera className="h-4 w-4 text-[#D97706]" />
@@ -9086,7 +9403,7 @@ ${separator}`;
                           type="button"
                           onClick={() => modalFileInputRef.current?.click()}
                           disabled={isChatLoading}
-                          className="px-3 py-2.5 bg-[#F5F5F0] hover:bg-emerald-50 text-[#1B4332] border border-[#E8E8E1] rounded-xl text-xs font-bold transition-all cursor-pointer flex items-center gap-1.5"
+                          className="min-h-[42px] px-3 py-2.5 bg-[#F5F5F0] hover:bg-emerald-50 text-[#1B4332] border border-[#E8E8E1] rounded-xl text-xs font-bold transition-all cursor-pointer flex items-center gap-1.5"
                           title="Přiložit obrázek, text nebo PDF"
                         >
                           <Paperclip className="h-4 w-4 text-[#2D6A4F]" />
@@ -9097,7 +9414,7 @@ ${separator}`;
                           type="button"
                           onClick={() => handleSendChatMessage()}
                           disabled={isChatLoading || (!chatInput.trim() && !fileData)}
-                          className="px-4 py-2.5 bg-[#D97706] hover:bg-[#C26405] disabled:bg-slate-300 disabled:cursor-not-allowed text-white rounded-xl text-xs font-bold shadow-xs transition-all cursor-pointer flex items-center gap-1.5"
+                          className="min-h-[42px] px-4 py-2.5 bg-[#D97706] hover:bg-[#C26405] disabled:bg-slate-300 disabled:cursor-not-allowed text-white rounded-xl text-xs font-bold shadow-xs transition-all cursor-pointer flex items-center gap-1.5"
                         >
                           <Send className="h-4 w-4" />
                           <span>Odeslat</span>
